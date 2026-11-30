@@ -1,55 +1,70 @@
 #!/bin/bash
-set -e  # Arrête immédiatement le script si une commande échoue
+# Compilation du modèle TFLite INT8 pour le STM32N6 (Neural-ART) avec STEdgeAI,
+# copie des fichiers générés dans le firmware et conversion des poids en HEX.
+#
+# Usage : ./compilation.sh [chemin/vers/modele.tflite]
+set -euo pipefail  # Arrête immédiatement le script si une commande échoue
 
 # --------------------------------------------------
 # Configuration
 # --------------------------------------------------
-NOM_DU_MODELE="$NOM_DU_MODELE"
-PROJECT_DIR="NUCLEO-N657X0-Q"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# Chemin vers arm-none-eabi-objcopy sous Linux
-# Si l'outil est déjà dans ton PATH, laisse simplement "arm-none-eabi-objcopy".
-# Sinon, indique le chemin complet (ex: /opt/st/stm32cubeide_1.19.0/plugins/.../bin/arm-none-eabi-objcopy)
-OBJCOPY="arm-none-eabi-objcopy"
+# Modèle retenu (ml/train_cnn1d.py) : déjà quantifié INT8 (entrée/sortie int8)
+MODEL="${1:-$ROOT_DIR/models/best_cnn1d_manual_int8.tflite}"
 
+FW_DIR="$ROOT_DIR/nucleo_stm32n657_xspiboot"
+OUT_DIR="$SCRIPT_DIR/st_ai_output"
+WS_DIR="$SCRIPT_DIR/st_ai_ws"
+
+# Adresse des poids dans la NOR (doit correspondre à NETWORK_WEIGHTS_XSPI2_BASE_ADDR
+# dans Core/Src/model/stai_model.c et à l'offset xSPI2 du .mpool)
+WEIGHTS_ADDR=0x70380000
+
+STEDGEAI="${STEDGEAI:-$(command -v stedgeai || echo /opt/ST/STEdgeAI/3.0/Utilities/linux/stedgeai)}"
+OBJCOPY="${OBJCOPY:-$(command -v arm-none-eabi-objcopy || ls /opt/st/stm32cubeide_*/plugins/*gnu-tools-for-stm32*/tools/bin/arm-none-eabi-objcopy | head -n1)}"
+
+[ -f "$MODEL" ] || { echo "Modèle introuvable : $MODEL (lancer ml/train_cnn1d.py)"; exit 1; }
 
 # --------------------------------------------------
-# 1. Generate STM32N6 AI code from the INT8 ONNX model
+# 1. Génération du code IA STM32N6 à partir du modèle INT8
 # --------------------------------------------------
-
-stedgeai generate \
-  --model "$NOM_DU_MODELE$_int8.onnx" \
+cd "$SCRIPT_DIR"
+"$STEDGEAI" generate \
+  --model "$MODEL" \
   --target stm32n6 \
   --st-neural-art default@user_neuralart_NUCLEO-N657X0-Q.json \
-  --input-data-type uint8
-
-
-# --------------------------------------------------
-# 2. Copy generated AI source files into the Nucleo project
-# --------------------------------------------------
-
-cp -f st_ai_output/network.c "$PROJECT_DIR/"
-cp -f st_ai_output/network_ecblobs.h "$PROJECT_DIR/"
-cp -f st_ai_output/stai_network.c "$PROJECT_DIR/"
-cp -f st_ai_output/stai_network.h "$PROJECT_DIR/"
-
+  --input-data-type int8 \
+  --output-data-type int8 \
+  --output "$OUT_DIR" \
+  --workspace "$WS_DIR"
 
 # --------------------------------------------------
-# 3. Copy the generated network binary data
+# 2. Copie des sources générées dans le firmware
+#    (.c -> Core/Src, .h -> Core/Inc, cf. README §8)
 # --------------------------------------------------
-
-cp -f st_ai_output/network_atonbuf.xSPI2.raw "$PROJECT_DIR/network_data.xSPI2.bin"
-
+cp -f "$OUT_DIR/network.c"       "$FW_DIR/Core/Src/"
+cp -f "$OUT_DIR/stai_network.c"  "$FW_DIR/Core/Src/"
+cp -f "$OUT_DIR/stai_network.h"  "$FW_DIR/Core/Inc/"
+# Selon la version de STEdgeAI / les options (epoch controller), l'en-tête
+# généré est network.h ou network_ecblobs.h : on copie ceux qui existent.
+for h in network.h network_ecblobs.h; do
+  if [ -f "$OUT_DIR/$h" ]; then cp -f "$OUT_DIR/$h" "$FW_DIR/Core/Inc/"; fi
+done
 
 # --------------------------------------------------
-# 4. Convert the binary network data to Intel HEX format
+# 3. Données binaires du réseau (poids) -> HEX à 0x70380000
 # --------------------------------------------------
+cp -f "$OUT_DIR/network_atonbuf.xSPI2.raw" "$SCRIPT_DIR/network_data.xSPI2.bin"
 
 "$OBJCOPY" \
   -I binary \
-  "$PROJECT_DIR/network_data.xSPI2.bin" \
-  --change-addresses 0x70380000 \
+  "$SCRIPT_DIR/network_data.xSPI2.bin" \
+  --change-addresses "$WEIGHTS_ADDR" \
   -O ihex \
-  "$PROJECT_DIR/network_data.hex"
+  "$SCRIPT_DIR/network_data.hex"
 
-echo "Compilation and file generation completed successfully."
+echo "Compilation terminée."
+echo "  Sources copiées dans : $FW_DIR/Core/{Src,Inc}"
+echo "  Poids à programmer   : $SCRIPT_DIR/network_data.hex (@ $WEIGHTS_ADDR)"

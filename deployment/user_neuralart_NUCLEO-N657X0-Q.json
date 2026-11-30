@@ -1,0 +1,16 @@
+// Configuration du compilateur Neural-ART (atonn) pour la NUCLEO-N657X0-Q.
+// Dérivée de STEdgeAI 3.0 (scripts/N6_scripts/user_neuralart.json).
+// Le memory pool place :
+//   - les activations dans AXISRAM2..6 (AXISRAM1 0x34000000..0x340FFFFF est réservée à l'app) ;
+//   - les poids dans la NOR XSPI2 à 0x70380000 (= NETWORK_WEIGHTS_XSPI2_BASE_ADDR du firmware) ;
+//   - aucune PSRAM XSPI1 (absente sur la Nucleo).
+// Options : identiques au profil "default" fourni sur Moodle ; seul le
+// memory pool diffère (le stm32n6.mpool de ST place les poids à 0x71000000).
+{
+    "Profiles": {
+        "default": {
+            "memory_pool": "./my_mpools/stm32n6-app2_NUCLEO-N657X0-Q.mpool",
+            "options": "--native-float --cache-maintenance --Ocache-opt --enable-virtual-mem-pools --Os --Oauto-sched"
+        }
+    }
+}

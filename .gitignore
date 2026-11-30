@@ -51,6 +51,10 @@ Release/
 *.map
 *.list
 st_ai_output/
+st_ai_ws/
+
+# Espace de travail STM32CubeIDE (local)
+.metadata/
 
 # Variables d'environnement
 .env

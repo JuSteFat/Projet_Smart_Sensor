@@ -20,7 +20,14 @@
 #   make GCC_PATH=/path/to/arm-none-eabi/bin
 ##############################################################################
 
+ifeq ($(OS),Windows_NT)
 GCC_PATH ?= C:/ST/STM32CubeIDE_2.1.1/STM32CubeIDE/plugins/com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.14.3.rel1.win32_1.0.100.202602081740/tools/bin
+PYTHON ?= python
+else
+# Linux : toolchain de STM32CubeIDE (/opt/st/stm32cubeide_*), sinon celle du PATH
+GCC_PATH ?= $(patsubst %/arm-none-eabi-gcc,%,$(firstword $(wildcard /opt/st/stm32cubeide_*/plugins/*gnu-tools-for-stm32*/tools/bin/arm-none-eabi-gcc)))
+PYTHON ?= python3
+endif
 
 ######################################
 # target
@@ -59,6 +66,35 @@ APP_SOURCES += Core/Src/system_clock_config.c
 APP_SOURCES += Core/Src/system_stm32n6xx_fsbl.c
 APP_SOURCES += Core/Src/model/stai_model.c
 
+# Réseau généré par STEdgeAI (copié par deployment/compilation.sh)
+APP_SOURCES += Core/Src/network.c
+APP_SOURCES += Core/Src/stai_network.c
+
+# Runtime NPU Neural-ART (copié depuis STEdgeAI 3.0 Middlewares/ST/AI)
+AI_PATH = Middlewares/ST/AI
+ATON_RT_PATH = $(AI_PATH)/Npu/ll_aton
+APP_SOURCES += $(ATON_RT_PATH)/ll_aton.c
+APP_SOURCES += $(ATON_RT_PATH)/ll_aton_cipher.c
+APP_SOURCES += $(ATON_RT_PATH)/ll_aton_dbgtrc.c
+APP_SOURCES += $(ATON_RT_PATH)/ll_aton_debug.c
+APP_SOURCES += $(ATON_RT_PATH)/ll_aton_lib.c
+APP_SOURCES += $(ATON_RT_PATH)/ll_aton_lib_sw_operators.c
+APP_SOURCES += $(ATON_RT_PATH)/ll_aton_rt_main.c
+APP_SOURCES += $(ATON_RT_PATH)/ll_aton_runtime.c
+APP_SOURCES += $(ATON_RT_PATH)/ll_aton_stai_internal.c
+APP_SOURCES += $(ATON_RT_PATH)/ll_aton_util.c
+APP_SOURCES += $(ATON_RT_PATH)/ll_sw_float.c
+APP_SOURCES += $(ATON_RT_PATH)/ll_sw_integer.c
+APP_SOURCES += $(ATON_RT_PATH)/ecloader.c
+APP_SOURCES += Core/Src/model/npu_cache_hal.c   # enrobe npu_cache.c (ordre des includes HAL)
+APP_SOURCES += $(AI_PATH)/Npu/Devices/STM32N6xx/mcu_cache.c
+
+# Init matérielle pour le NPU : NOR XSPI2 memory-mapped, horloge NPU, droits RIF
+APP_SOURCES += Core/Src/hw_init.c
+BSP_PATH = Drivers/BSP
+APP_SOURCES += $(BSP_PATH)/STM32N6xx_Nucleo/stm32n6xx_nucleo_xspi.c
+APP_SOURCES += $(BSP_PATH)/Components/mx25um51245g/mx25um51245g.c
+
 # Driver sources (C) - HAL modules enabled in Core/Inc/stm32n6xx_hal_conf.h
 DRIVER_SOURCES += $(N6_DRIVER_PATH)/Src/stm32n6xx_hal.c
 DRIVER_SOURCES += $(N6_DRIVER_PATH)/Src/stm32n6xx_hal_cortex.c
@@ -68,6 +104,11 @@ DRIVER_SOURCES += $(N6_DRIVER_PATH)/Src/stm32n6xx_hal_rcc_ex.c
 DRIVER_SOURCES += $(N6_DRIVER_PATH)/Src/stm32n6xx_hal_dma.c
 DRIVER_SOURCES += $(N6_DRIVER_PATH)/Src/stm32n6xx_hal_spi.c
 DRIVER_SOURCES += $(N6_DRIVER_PATH)/Src/stm32n6xx_hal_uart.c
+DRIVER_SOURCES += $(N6_DRIVER_PATH)/Src/stm32n6xx_hal_cacheaxi.c
+DRIVER_SOURCES += $(N6_DRIVER_PATH)/Src/stm32n6xx_hal_pwr.c
+DRIVER_SOURCES += $(N6_DRIVER_PATH)/Src/stm32n6xx_hal_pwr_ex.c
+DRIVER_SOURCES += $(N6_DRIVER_PATH)/Src/stm32n6xx_hal_rif.c
+DRIVER_SOURCES += $(N6_DRIVER_PATH)/Src/stm32n6xx_hal_xspi.c
 
 # ASM sources
 ASM_SOURCES += ./startup_stm32n657xx.s
@@ -116,6 +157,18 @@ C_INCLUDES += -I$(CMSIS_PATH)/Device/ST/STM32N6xx/Include
 C_INCLUDES += -I$(N6_DRIVER_PATH)/Inc
 C_INCLUDES += -ICore/Inc
 
+# Runtime NPU Neural-ART (mêmes options que l'exemple ST NPU_Validation)
+C_DEFS += -DLL_ATON_PLATFORM=LL_ATON_PLAT_STM32N6
+C_DEFS += -DLL_ATON_OSAL=LL_ATON_OSAL_BARE_METAL
+C_DEFS += -DLL_ATON_RT_MODE=LL_ATON_RT_ASYNC
+C_DEFS += -DLL_ATON_SW_FALLBACK
+C_DEFS += -DLL_ATON_DBG_BUFFER_INFO_EXCLUDED=1
+C_INCLUDES += -I$(AI_PATH)/Inc
+C_INCLUDES += -I$(ATON_RT_PATH)
+C_INCLUDES += -I$(AI_PATH)/Npu/Devices/STM32N6xx
+C_INCLUDES += -I$(BSP_PATH)/STM32N6xx_Nucleo
+C_INCLUDES += -I$(BSP_PATH)/Components/mx25um51245g
+
 ASFLAGS = $(MCU) $(OPT) -Wall -fdata-sections -ffunction-sections
 CFLAGS = $(CFLAGS_OTHERS) $(MCU) $(C_DEFS) $(C_INCLUDES) $(OPT) -Wall -fdata-sections -ffunction-sections
 # Generate dependency information.
@@ -133,8 +186,10 @@ LDSCRIPT = ./STM32N657xx.ld
 
 # -lm : exp() in the model post-processing
 # -lnosys : default syscall stubs (retarget.c provides _write for printf)
-LIBS = -lc -lm -lnosys
-LDFLAGS = $(MCU) -specs=nano.specs -T$(LDSCRIPT) $(LIBS)
+# NetworkRuntime : noyaux logiciels ST (couches exécutées sur le CPU, ex. Softmax)
+LIBS = -lc -lm -lnosys -l:NetworkRuntime1100_CM55_GCC.a
+LIBDIR = $(AI_PATH)/Lib/GCC/ARMCortexM55
+LDFLAGS = $(MCU) -specs=nano.specs -T$(LDSCRIPT) -L$(LIBDIR) $(LIBS)
 LDFLAGS += -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref -Wl,--gc-sections
 LDFLAGS += -Wl,--print-memory-usage
 
@@ -238,30 +293,38 @@ $(FSBL_ELF): $(FSBL_OBJ) $(FSBL_ASM_OBJ) Makefile | $(BUILD_DIR)/fsbl
 $(FSBL_BIN): $(FSBL_ELF)
 	$(BIN) $< $@
 $(FSBL_NOR_BIN): $(FSBL_BIN) $(FSBL_ELF) tools/mk_nor_image.py
-	python tools/mk_nor_image.py header $(FSBL_BIN) $(FSBL_ELF) $@
+	$(PYTHON) tools/mk_nor_image.py header $(FSBL_BIN) $(FSBL_ELF) $@
 $(NOR_IMAGE): $(FSBL_NOR_BIN) $(BUILD_DIR)/$(TARGET).bin tools/mk_nor_image.py
-	python tools/mk_nor_image.py assemble $< $(BUILD_DIR)/$(TARGET).bin $@
+	$(PYTHON) tools/mk_nor_image.py assemble $< $(BUILD_DIR)/$(TARGET).bin $@
+
+ifeq ($(OS),Windows_NT)
+MKDIR_SUB = mkdir $(subst /,\,$1)
+RM_BUILD = rmdir /s /q $(BUILD_DIR)
+else
+MKDIR_SUB = mkdir -p $1
+RM_BUILD = rm -rf $(BUILD_DIR)
+endif
 
 $(BUILD_DIR):
 	mkdir $@
 
 $(BUILD_DIR)/app:
-	mkdir $(subst /,\,$@)
+	$(call MKDIR_SUB,$@)
 
 $(BUILD_DIR)/drivers:
-	mkdir $(subst /,\,$@)
+	$(call MKDIR_SUB,$@)
 
 $(BUILD_DIR)/asm:
-	mkdir $(subst /,\,$@)
+	$(call MKDIR_SUB,$@)
 
 $(BUILD_DIR)/fsbl:
-	mkdir $(subst /,\,$@)
+	$(call MKDIR_SUB,$@)
 
 ######################################
 # clean up
 ######################################
 clean:
-	-rmdir /s /q $(BUILD_DIR)
+	-$(RM_BUILD)
 
 ######################################
 # dependencies

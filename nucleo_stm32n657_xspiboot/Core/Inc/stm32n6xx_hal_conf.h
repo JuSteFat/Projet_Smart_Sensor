@@ -6,9 +6,10 @@
   *
   * @details Trimmed copy of the STEdgeAI 4.0 hello_world configuration:
   *          only the modules actually used by the application are enabled
-  *          (Cortex, GPIO, RCC, SPI, UART). No NPU, no BSEC/RIF, no I2C,
-  *          no XSPI, no PWR HAL module (the RCC HAL accesses the PWR
-  *          registers directly when needed).
+  *          (Cortex, GPIO, RCC, SPI, UART, DMA).
+  *          Ajoutés pour l'inférence NPU (cf. Core/Src/hw_init.c) :
+  *          CACHEAXI (cache du NPU), XSPI + PWR (NOR externe en
+  *          memory-mapped, VDDIO3), RIF (droits d'accès du NPU).
   ******************************************************************************
   */
 
@@ -30,7 +31,7 @@ extern "C" {
 #define HAL_MODULE_ENABLED
 //#define HAL_ADC_MODULE_ENABLED
 //#define HAL_BSEC_MODULE_ENABLED
-//#define HAL_CACHEAXI_MODULE_ENABLED
+#define HAL_CACHEAXI_MODULE_ENABLED
 #define HAL_CORTEX_MODULE_ENABLED
 //#define HAL_CRC_MODULE_ENABLED
 //#define HAL_CRYP_MODULE_ENABLED
@@ -64,10 +65,10 @@ extern "C" {
 //#define HAL_PCD_MODULE_ENABLED
 //#define HAL_PKA_MODULE_ENABLED
 //#define HAL_PSSI_MODULE_ENABLED
-//#define HAL_PWR_MODULE_ENABLED
+#define HAL_PWR_MODULE_ENABLED   /* VDDIO3 1.8 V de la NOR (BSP XSPI) */
 //#define HAL_RAMCFG_MODULE_ENABLED
 #define HAL_RCC_MODULE_ENABLED
-//#define HAL_RIF_MODULE_ENABLED
+#define HAL_RIF_MODULE_ENABLED   /* droits d'accès du NPU (RIMC/RISC/RISAF) */
 //#define HAL_RNG_MODULE_ENABLED
 //#define HAL_RTC_MODULE_ENABLED
 //#define HAL_SAI_MODULE_ENABLED
@@ -82,7 +83,7 @@ extern "C" {
 #define HAL_UART_MODULE_ENABLED
 //#define HAL_USART_MODULE_ENABLED
 //#define HAL_WWDG_MODULE_ENABLED
-//#define HAL_XSPI_MODULE_ENABLED
+#define HAL_XSPI_MODULE_ENABLED  /* NOR externe XSPI2 en memory-mapped */
 
 /* ########################## Oscillator Values adaptation #################### */
 /**
@@ -164,6 +165,26 @@ extern "C" {
 #ifdef HAL_UART_MODULE_ENABLED
 #include "stm32n6xx_hal_uart.h"
 #endif /* HAL_UART_MODULE_ENABLED */
+
+/* Cache AXI du NPU (utilisé par le runtime Neural-ART, npu_cache.c) */
+#ifdef HAL_CACHEAXI_MODULE_ENABLED
+#include "stm32n6xx_hal_cacheaxi.h"
+#endif /* HAL_CACHEAXI_MODULE_ENABLED */
+
+/* Alimentation VDDIO3 de la NOR (utilisé par le BSP XSPI de la Nucleo) */
+#ifdef HAL_PWR_MODULE_ENABLED
+#include "stm32n6xx_hal_pwr.h"
+#endif /* HAL_PWR_MODULE_ENABLED */
+
+/* Droits d'accès RIF du NPU et des mémoires (Core/Src/hw_init.c) */
+#ifdef HAL_RIF_MODULE_ENABLED
+#include "stm32n6xx_hal_rif.h"
+#endif /* HAL_RIF_MODULE_ENABLED */
+
+/* Contrôleur de la NOR externe (BSP stm32n6xx_nucleo_xspi.c) */
+#ifdef HAL_XSPI_MODULE_ENABLED
+#include "stm32n6xx_hal_xspi.h"
+#endif /* HAL_XSPI_MODULE_ENABLED */
 
 /* Exported macros -----------------------------------------------------------*/
 #ifdef  USE_FULL_ASSERT

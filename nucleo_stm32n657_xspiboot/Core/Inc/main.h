@@ -37,7 +37,7 @@
  * 0U : plain data acquisition mode (collect + stream over UART)
  */
 #ifndef APP_INFERENCE_MODE
-#define APP_INFERENCE_MODE 0U
+#define APP_INFERENCE_MODE 1U
 #endif
 
 /**

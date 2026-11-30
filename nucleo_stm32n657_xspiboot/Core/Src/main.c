@@ -29,6 +29,9 @@
 
 #include "main.h"
 #include "system_clock_config.h"
+#if APP_INFERENCE_MODE
+#include "hw_init.h"
+#endif
 
 /*! Vector table base, defined by the startup file (startup_stm32n657xx.s,
     section .isr_vector, placed at the AXISRAM1_S origin by STM32N657xx.ld). */
@@ -132,7 +135,25 @@ int main(void)
      * runs in acquisition-only mode (no hang).
      */
 #if APP_INFERENCE_MODE
-    if (stai_model_init() == STAI_MODEL_OK)
+    /*
+     * Init matérielle du NPU (Hardware_Init du sujet, cf. hw_init.c).
+     * Ordre imposé : NPU allumé, puis NOR en memory-mapped, puis pare-feux
+     * RISAF en dernier (chaque mémoire doit être horlogée avant).
+     */
+    NPU_Config();
+    int nor_ok = (XSPI_NOR_Config() == 0);
+    RISAF_Config();
+
+#if APP_DEBUG
+    if (nor_ok)
+    {
+        /* Contrôle : début des poids, doit valoir f1 36 0f f1 */
+        const volatile uint8_t *w = (const volatile uint8_t *)0x70380000U;
+        printf("NOR @0x70380000: %02x %02x %02x %02x\r\n", w[0], w[1], w[2], w[3]);
+    }
+#endif
+
+    if (nor_ok && (stai_model_init() == STAI_MODEL_OK))
     {
         app_init_model();
     }
