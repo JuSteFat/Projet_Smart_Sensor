@@ -1,0 +1,240 @@
+/**
+ * @file    board.c
+ * @brief   NUCLEO-STM32N657X0-Q board peripherals initialization.
+ *
+ * @details On STM32 there is no separate pin-mux layer, the alternate
+ *          functions are configured through the GPIO AF registers.
+ *
+ *          Console = USART6 / PG14, wired internally to the ST-Link VCP.
+ *          Accelerometer = bit-banged 4-wire SPI on plain GPIOs (no AF):
+ *          the whole application sits on the single 2x8 block CN3
+ *          p19..p34, where no hardware SPI pin set fits (see board.h).
+ *
+ *          The pin/AF assignments were verified against the datasheet
+ *          DS14791 Rev 11, the schematic MB1940 Rev C 02 and the
+ *          STEdgeAI 4.0 HAL N6 headers.
+ */
+
+#include "board.h"
+
+/*******************************************************************************
+ * Peripheral handles
+ ******************************************************************************/
+UART_HandleTypeDef huart6;
+
+/*******************************************************************************
+ * Clocks
+ ******************************************************************************/
+
+void board_init_periph_clocks(void)
+{
+    /* GPIO ports used by the board defines (see board.h):
+     *   GPIOA : PA2  (LED_BLUE)
+     *   GPIOC : PC3 / PC10 / PC12 / PC13 / PC14 / PC15
+     *           (INT1 / SCK / MOSI / BTN / MISO / CS)
+     *   GPIOF : PF5 / PF6 (LED_RED / LED_GREEN)
+     *   GPIOG : PG14 (console TX, St-Link VCP)
+     */
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+    __HAL_RCC_GPIOF_CLK_ENABLE();
+    __HAL_RCC_GPIOG_CLK_ENABLE();
+
+    /* Console UART. */
+    __HAL_RCC_USART6_CLK_ENABLE();
+}
+
+/*******************************************************************************
+ * Console UART
+ ******************************************************************************/
+
+void board_init_console_uart(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+
+    /* TX only (AF8 on PG14): the serial protocol is output-only. */
+    gpio.Pin       = CONSOLE_UART_TX_PIN;
+    gpio.Mode      = GPIO_MODE_AF_PP;
+    gpio.Pull      = GPIO_PULLUP;
+    gpio.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
+    gpio.Alternate = CONSOLE_UART_AF;
+    HAL_GPIO_Init(CONSOLE_UART_TX_GPIO, &gpio);
+
+    huart6.Instance    = CONSOLE_UART_INSTANCE;
+    huart6.Init.BaudRate   = CONSOLE_BAUDRATE;
+    huart6.Init.WordLength = UART_WORDLENGTH_8B;
+    huart6.Init.StopBits   = UART_STOPBITS_1;
+    huart6.Init.Parity     = UART_PARITY_NONE;
+    huart6.Init.HwFlowCtl  = UART_HWCONTROL_NONE;
+    huart6.Init.Mode       = UART_MODE_TX;
+
+    HAL_UART_Init(&CONSOLE_UART_HANDLE);
+}
+
+/*******************************************************************************
+ * User LEDs
+ ******************************************************************************/
+
+void board_init_leds(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+
+    gpio.Pin   = LED_RED_PIN | LED_GREEN_PIN;
+    gpio.Mode  = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull  = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(LED_RED_GPIO, &gpio);
+
+    gpio.Pin = LED_BLUE_PIN;
+    HAL_GPIO_Init(LED_BLUE_GPIO, &gpio);
+
+    LED_OFF(LED_RED_GPIO, LED_RED_PIN);
+    LED_OFF(LED_GREEN_GPIO, LED_GREEN_PIN);
+    LED_OFF(LED_BLUE_GPIO, LED_BLUE_PIN);
+}
+
+/*******************************************************************************
+ * User button
+ ******************************************************************************/
+
+void board_init_button(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+
+    gpio.Pin  = BUTTON_PIN;
+    gpio.Mode = GPIO_MODE_INPUT;
+    gpio.Pull = GPIO_PULLUP;
+
+    HAL_GPIO_Init(BUTTON_GPIO, &gpio);
+}
+
+/*******************************************************************************
+ * Accelerometer SPI bus (bit-banged)
+ ******************************************************************************/
+
+void board_init_accel_spi(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+
+    /*
+     * Bit-banged 4-wire SPI, mode 0 (CPOL = 0, CPHA = 0), MSB first.
+     * All four lines are plain GPIOs (no AF). SCK idles low (CPOL = 0).
+     */
+
+    /* SCK: push-pull output, idling low. */
+    gpio.Pin   = SPI_SCK_PIN;
+    gpio.Mode  = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull  = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(SPI_SCK_GPIO, &gpio);
+    HAL_GPIO_WritePin(SPI_SCK_GPIO, SPI_SCK_PIN, GPIO_PIN_RESET);
+
+    /* MOSI: push-pull output. */
+    gpio.Pin   = SPI_MOSI_PIN;
+    gpio.Mode  = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull  = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(SPI_MOSI_GPIO, &gpio);
+
+    /* MISO: plain input, pull-up keeps the line stable while idle. */
+    gpio.Pin   = SPI_MISO_PIN;
+    gpio.Mode  = GPIO_MODE_INPUT;
+    gpio.Pull  = GPIO_PULLUP;
+    HAL_GPIO_Init(SPI_MISO_GPIO, &gpio);
+
+    /* Chip select, software driven, released (high) at start-up. */
+    gpio.Pin   = SPI_CS_PIN;
+    gpio.Mode  = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull  = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(SPI_CS_GPIO, &gpio);
+    HAL_GPIO_WritePin(SPI_CS_GPIO, SPI_CS_PIN, GPIO_PIN_SET);
+}
+
+/*******************************************************************************
+ * Bit-banged SPI byte
+ ******************************************************************************/
+
+static void spi_bit_delay(void)
+{
+    /*
+     * SCK half-period padding (SPI_BITBANG_DELAY busy-wait iterations,
+     * see board.h). Keep this call between every SCK transition and the
+     * MOSI/MISO operations: it provides the bit setup/hold time.
+     */
+    volatile uint32_t i;
+
+    for (i = 0U; i < SPI_BITBANG_DELAY; i++)
+    {
+    }
+}
+
+uint8_t board_spi_exchange_byte(uint8_t tx)
+{
+    uint8_t rx = 0U;
+
+    for (uint32_t i = 0U; i < 8U; i++)
+    {
+        /* Drive MOSI before the rising edge (CPHA = 0). */
+        HAL_GPIO_WritePin(SPI_MOSI_GPIO, SPI_MOSI_PIN,
+                          (tx & 0x80U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+        spi_bit_delay();
+
+        /* Rising edge: the sensor starts driving MISO. */
+        HAL_GPIO_WritePin(SPI_SCK_GPIO, SPI_SCK_PIN, GPIO_PIN_SET);
+
+        /* Sample MISO on the rising edge. */
+        rx = (uint8_t)((rx << 1) |
+                (HAL_GPIO_ReadPin(SPI_MISO_GPIO, SPI_MISO_PIN) == GPIO_PIN_SET
+                     ? 1U : 0U));
+
+        /* Falling edge. */
+        HAL_GPIO_WritePin(SPI_SCK_GPIO, SPI_SCK_PIN, GPIO_PIN_RESET);
+        spi_bit_delay();
+
+        tx = (uint8_t)(tx << 1);
+    }
+
+    return rx;
+}
+
+/*******************************************************************************
+ * Accelerometer INT1 line
+ ******************************************************************************/
+
+void board_init_accel_int1(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+
+    /* FXLS8974 INT1 is an open-drain output (active low): input + pull-up. */
+    gpio.Pin  = ACCEL_INT1_PIN;
+    gpio.Mode = GPIO_MODE_INPUT;
+    gpio.Pull = GPIO_PULLUP;
+
+    HAL_GPIO_Init(ACCEL_INT1_GPIO, &gpio);
+}
+
+/*******************************************************************************
+ * Board level init + getters
+ ******************************************************************************/
+
+void board_init(void)
+{
+    board_init_periph_clocks();
+    board_init_console_uart();
+    board_init_leds();
+    board_init_button();
+    board_init_accel_spi();
+    board_init_accel_int1();
+}
+
+uint8_t board_button_is_pressed(void)
+{
+    /* NUCLEO user button: active low. */
+    return (HAL_GPIO_ReadPin(BUTTON_GPIO, BUTTON_PIN) == GPIO_PIN_RESET) ? 1U : 0U;
+}
+
+uint8_t board_accel_int1_is_high(void)
+{
+    return (HAL_GPIO_ReadPin(ACCEL_INT1_GPIO, ACCEL_INT1_PIN) == GPIO_PIN_SET) ? 1U : 0U;
+}
