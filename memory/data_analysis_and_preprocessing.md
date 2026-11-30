@@ -53,8 +53,9 @@
 | **MLP** (2 couches, 128→32) | `poc_mlp.py` | 95.12 % | 94.74 % | 94.74 % | 37 354 | 44.4 Ko |
 | **Hodographe CNN 2D** (`32×32×2`, 3 blocs 3×3, 64→32→32) | `poc_hodographe.py` | 94.15 % | 93.76 % | 93.76 % | 30 218 | 38.3 Ko |
 | **CNN 1D 4 canaux** (`ax, ay, vx, vy`, 2 blocs, k=3, lr=1e-4) | `poc_cnn1d_acc_vel.py` | 90.73 % | 93.18 % | 92.79 % | 16 618 | 25.9 Ko |
+| **CNN 1D manuel + BN + Aug** (`(32,64,64)`, k=3, Dense=32) | `train_cnn1d.py` | **97.07 %** | **96.88 %** | **96.88 %** | 52 394 | 67.0 Ko |
 
-**Conclusion** : Le **CNN 1D** sur les séries temporelles prétraitées `(128, 2)` reste le grand gagnant sur tous les critères : meilleure accuracy test INT8 (**95.32 %**), **~2× moins de paramètres**, **le plus léger (25.6 Ko)** et prétraitement plus simple en C sur STM32 (pas d'intégration ni de rasterisation 2D). L'hodographe 2D (93.76 %) confirme que l'information de vitesse est pertinente, mais la projection sur grille `32×32` perd en résolution temporelle (auto-croisements qui écrasent le canal `t/T`) et reste sensible au biais résiduel d'intégration.
+**Conclusion** : Le **CNN 1D manuel avec BatchNorm + Data Augmentation + ReduceLROnPlateau** (`train_cnn1d.py`) atteint **96.88 % en TFLite INT8** (perte de quantification **0.00 %**, `loss = 0.0976`, **67.0 Ko**) en faisant bondir les lots difficiles : `T=3286` passe de `91.82 % → 94.97 %` et `T=1600` de `61.54 % → 92.31 %`.
 
 ---
 
