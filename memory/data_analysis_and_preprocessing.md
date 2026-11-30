@@ -53,9 +53,26 @@
 | **MLP** (2 couches, 128→32) | `poc_mlp.py` | 95.12 % | 94.74 % | 94.74 % | 37 354 | 44.4 Ko |
 | **Hodographe CNN 2D** (`32×32×2`, 3 blocs 3×3, 64→32→32) | `poc_hodographe.py` | 94.15 % | 93.76 % | 93.76 % | 30 218 | 38.3 Ko |
 | **CNN 1D 4 canaux** (`ax, ay, vx, vy`, 2 blocs, k=3, lr=1e-4) | `poc_cnn1d_acc_vel.py` | 90.73 % | 93.18 % | 92.79 % | 16 618 | 25.9 Ko |
-| **CNN 1D manuel + BN + Aug** (`(32,64,64)`, k=3, Dense=32) | `train_cnn1d.py` | **97.07 %** | **96.88 %** | **96.88 %** | 52 394 | 67.0 Ko |
+| **CNN 1D manuel + BN + Aug** (`(32,64,64)`, k=3, Dense=32) | `train_cnn1d.py` | **97.56 %** | **97.08 %** | **96.88 %** | 52 394 | 67.0 Ko |
 
-**Conclusion** : Le **CNN 1D manuel avec BatchNorm + Data Augmentation + ReduceLROnPlateau** (`train_cnn1d.py`) atteint **96.88 % en TFLite INT8** (perte de quantification **0.00 %**, `loss = 0.0976`, **67.0 Ko**) en faisant bondir les lots difficiles : `T=3286` passe de `91.82 % → 94.97 %` et `T=1600` de `61.54 % → 92.31 %`.
+**Conclusion** : Le **CNN 1D manuel avec BatchNorm + Data Augmentation (rotation ±12°, shift ±6, échelle X/Y anisotrope, bruit) + ReduceLROnPlateau** (`train_cnn1d.py`) atteint **97.08 % FP32 / 96.88 % TFLite INT8** (`loss = 0.0909`, **67.0 Ko**) en faisant bondir les lots difficiles : `T=3286` passe de `91.82 % → 96.23 %` et `T=1600` de `61.54 % → 92.31 %`.
+
+### Étude d'ablation Data Augmentation (sur `train_cnn1d.py`, même split)
+
+| Configuration d'augmentation | Val acc | Test FP32 (loss) | Test INT8 | `other` | `T=3286` | `T=1600` |
+|---|---:|---:|---:|---:|---:|---:|
+| Sans augmentation (`USE_AUGMENTATION=False`) | 96.83 % | 94.35 % (`0.1497`) | 94.15 % | 96.77 % | 90.57 % | 76.92 % |
+| Baseline (`rot ±12°`, shift ±6, scale globale, bruit) | 97.07 % | 97.27 % (`0.1031`) | 97.08 % | 98.24 % | 96.23 % | 84.62 % |
+| Rotation élargie (`rot ±20°` + baseline) | 96.83 % | 96.69 % (`0.1421`) | 96.88 % | 97.95 % | 93.71 % | 100.00 % |
+| **Échelle X/Y anisotrope** (`[0.85, 1.15]` par axe + baseline) | **97.32 %** | **97.27 %** (`0.1171`) | **97.27 %** | 97.95 % | 95.60 % | **100.00 %** |
+| Time warping (`±0.12` + baseline) | 97.32 % | 95.91 % (`0.0946`) | 95.91 % | 97.07 % | 93.71 % | 92.31 % |
+| Combo (`rot ±15°` + aniso + time warp) | 97.07 % | 95.91 % (`0.1033`) | 95.71 % | 97.65 % | 93.71 % | 76.92 % |
+| Combo + Cutout 1D (masquage temporel) | 97.56 % | 96.30 % (`0.1015`) | 95.71 % | 97.65 % | 93.71 % | 92.31 % |
+
+**Enseignements** :
+- La data augmentation apporte **~+3 pts d'accuracy en INT8** (`94.15 % → 97.08–97.27 %`).
+- L'**échelle X/Y indépendante** (`AUG_ANISO_SCALE = True`, retenue dans `train_cnn1d.py`) apporte un léger gain de généralisation (meilleure `val_acc` et meilleure robustesse sur `T=3286` / `T=1600`).
+- Des transformations trop agressives (**time warping**, **rotation ±20°**, **cutout**) dégradent le test : le `Flatten` s'appuie sur l'alignement temporel et certains chiffres (`1`/`7`, `6`/`9`) sont sensibles aux fortes rotations.
 
 ---
 

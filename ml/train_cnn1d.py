@@ -32,7 +32,8 @@ HEAD_DROPOUT = 0.25             # Dropout avant la couche Dense finale
 USE_AUGMENTATION = True         # Passer à False pour mesurer le gain de l'augmentation
 AUG_ROT_DEG = 12.0              # Rotation 2D aléatoire [-12°, +12°]
 AUG_SHIFT_MAX = 6               # Décalage temporel aléatoire [-6, +6] pas
-AUG_SCALE_RANGE = (0.85, 1.15)  # Variation d'amplitude globale
+AUG_SCALE_RANGE = (0.85, 1.15)  # Variation d'amplitude (par axe si AUG_ANISO_SCALE=True)
+AUG_ANISO_SCALE = True          # Échelle indépendante sur X et Y (chiffres plus larges/étroits)
 AUG_NOISE_MAX = 0.08            # Bruit gaussien aléatoire (sigma max)
 
 # Entraînement
@@ -87,9 +88,10 @@ def augment_sample(seq: tf.Tensor, label: tf.Tensor) -> tuple[tf.Tensor, tf.Tens
         mask = tf.where(shift >= 0, idx >= shift, idx < SEQ_LEN + shift)
         seq = seq * tf.cast(mask[:, None], tf.float32)
 
-    # 3. Léger changement d'échelle
+    # 3. Léger changement d'échelle (indépendant X/Y si AUG_ANISO_SCALE=True)
     if AUG_SCALE_RANGE[0] < AUG_SCALE_RANGE[1]:
-        scale = tf.random.uniform([], AUG_SCALE_RANGE[0], AUG_SCALE_RANGE[1], dtype=tf.float32)
+        scale_shape = [1, 2] if AUG_ANISO_SCALE else []
+        scale = tf.random.uniform(scale_shape, AUG_SCALE_RANGE[0], AUG_SCALE_RANGE[1], dtype=tf.float32)
         seq = seq * scale
 
     # 4. Bruit gaussien (robustesse aux vibrations / lot T=3286)
