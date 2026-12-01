@@ -191,7 +191,7 @@ LIBS = -lc -lm -lnosys -l:NetworkRuntime1100_CM55_GCC.a
 LIBDIR = $(AI_PATH)/Lib/GCC/ARMCortexM55
 LDFLAGS = $(MCU) -specs=nano.specs -T$(LDSCRIPT) -L$(LIBDIR) $(LIBS)
 LDFLAGS += -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref -Wl,--gc-sections
-LDFLAGS += -Wl,--print-memory-usage
+LDFLAGS += -Wl,--print-memory-usage -Wl,--no-warn-rwx-segments
 
 ######################################
 # FSBL (XSPI boot loader, bare-metal: no HAL, no newlib runtime)
@@ -202,7 +202,7 @@ FSBL_LDSCRIPT = ./FSBL/fsbl.ld
 FSBL_CFLAGS = $(CFLAGS_OTHERS) $(MCU) -DSTM32N657xx -I$(CMSIS_PATH)/Core/Include -I$(CMSIS_PATH)/Device/ST/STM32N6xx/Include $(OPT) -Wall -fdata-sections -ffunction-sections
 FSBL_LDFLAGS = $(MCU) -specs=nano.specs -T$(FSBL_LDSCRIPT) -lc -lm -lnosys
 FSBL_LDFLAGS += -Wl,-Map=$(BUILD_DIR)/fsbl/$(TARGET)_fsbl.map,--cref -Wl,--gc-sections
-FSBL_LDFLAGS += -Wl,--print-memory-usage
+FSBL_LDFLAGS += -Wl,--print-memory-usage -Wl,--no-warn-rwx-segments
 FSBL_OBJ = $(BUILD_DIR)/fsbl/fsbl.o
 FSBL_ASM_OBJ = $(BUILD_DIR)/fsbl/fsbl_startup.o
 FSBL_ELF = $(BUILD_DIR)/fsbl/$(TARGET)_fsbl.elf

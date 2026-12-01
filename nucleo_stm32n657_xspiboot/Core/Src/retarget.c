@@ -49,3 +49,30 @@ int _write(int file, const char *ptr, int len)
 
     return len;
 }
+
+/*
+ * Stubs des autres appels système newlib. Sans eux, l'éditeur de liens prend
+ * ceux de libnosys et affiche "_xxx is not implemented and will always fail",
+ * qu'Eclipse CDT compte comme des erreurs de build.
+ */
+#include <errno.h>
+#include <sys/stat.h>
+
+int _close(int file) { (void)file; return -1; }
+
+int _fstat(int file, struct stat *st)
+{
+    (void)file;
+    st->st_mode = S_IFCHR;
+    return 0;
+}
+
+int _isatty(int file) { (void)file; return 1; }
+
+int _lseek(int file, int ptr, int dir) { (void)file; (void)ptr; (void)dir; return 0; }
+
+int _read(int file, char *ptr, int len) { (void)file; (void)ptr; (void)len; return 0; }
+
+int _getpid(void) { return 1; }
+
+int _kill(int pid, int sig) { (void)pid; (void)sig; errno = EINVAL; return -1; }
