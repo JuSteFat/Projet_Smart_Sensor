@@ -12,6 +12,41 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "stm32n6xx_it.h"
+#include <stdio.h>
+#include "stm32n6xx.h"
+
+/**
+  * @brief  Affiche sur la console l'état d'une faute puis bloque.
+  *         frame = pile empilée par le cœur : R0-R3, R12, LR, PC, xPSR.
+  *         Le PC empilé donne l'instruction fautive : la retrouver avec
+  *         arm-none-eabi-addr2line -e build/Project.elf <PC>.
+  */
+void fault_report(const char *name, const uint32_t *frame)
+{
+  printf("\r\n*** %s ***\r\n", name);
+  printf("PC=0x%08lx LR=0x%08lx xPSR=0x%08lx\r\n",
+         (unsigned long)frame[6], (unsigned long)frame[5], (unsigned long)frame[7]);
+  printf("CFSR=0x%08lx HFSR=0x%08lx BFAR=0x%08lx MMFAR=0x%08lx\r\n",
+         (unsigned long)SCB->CFSR, (unsigned long)SCB->HFSR,
+         (unsigned long)SCB->BFAR, (unsigned long)SCB->MMFAR);
+  while (1)
+  {
+  }
+}
+
+/* Récupère la pile active (MSP ou PSP selon EXC_RETURN) et appelle fault_report. */
+#define FAULT_HANDLER(handler, label)                         \
+  __attribute__((naked)) void handler(void)                   \
+  {                                                           \
+    __asm volatile (                                          \
+      "tst lr, #4      \n"                                    \
+      "ite eq          \n"                                    \
+      "mrseq r1, msp   \n"                                    \
+      "mrsne r1, psp   \n"                                    \
+      "ldr r0, =" #handler "_name \n"                         \
+      "b fault_report  \n");                                  \
+  }                                                           \
+  const char handler##_name[] = label;
 
 /******************************************************************************/
 /*            Cortex-M55 Processor Exceptions Handlers                         */
@@ -31,49 +66,28 @@ void NMI_Handler(void)
   * @param  None
   * @retval None
   */
-void HardFault_Handler(void)
-{
-  /* Go to infinite loop when Hard Fault exception occurs */
-  while (1)
-  {
-  }
-}
+FAULT_HANDLER(HardFault_Handler, "HardFault")
 
 /**
   * @brief  This function handles Memory Manage exception.
   * @param  None
   * @retval None
   */
-void MemManage_Handler(void)
-{
-  while (1)
-  {
-  }
-}
+FAULT_HANDLER(MemManage_Handler, "MemManage")
 
 /**
   * @brief  This function handles Bus Fault exception.
   * @param  None
   * @retval None
   */
-void BusFault_Handler(void)
-{
-  while (1)
-  {
-  }
-}
+FAULT_HANDLER(BusFault_Handler, "BusFault")
 
 /**
   * @brief  This function handles Usage Fault exception.
   * @param  None
   * @retval None
   */
-void UsageFault_Handler(void)
-{
-  while (1)
-  {
-  }
-}
+FAULT_HANDLER(UsageFault_Handler, "UsageFault")
 
 /**
   * @brief  This function handles Secure Fault exception.

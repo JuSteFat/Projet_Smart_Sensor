@@ -242,11 +242,33 @@ stai_model_status_t stai_model_run(uint32_t *inference_us)
         return STAI_MODEL_ERROR;
     }
 
-    /* Synchronous NPU run, timed with the DWT cycle counter (us). */
+    /* Exécution du réseau sur le NPU.
+     *
+     * Le mode STAI_MODE_SYNC attend chaque fin d'époque avec WFE et ne se
+     * réveillait jamais sur cette carte (inférence figée dans « Infer
+     * state », 09/12). On lance donc en mode asynchrone et on relance le
+     * runtime en boucle, sans WFE, avec un délai maximal de 1 s. Le temps
+     * mesuré (timer en µs) inclut cette boucle. */
     uint32_t t0 = timer_get_time_us();
-    ret = stai_network_run(stai_model_context, STAI_MODE_SYNC);
+    ret = stai_network_run(stai_model_context, STAI_MODE_ASYNC);
+    while ((ret == STAI_RUNNING_WFE) || (ret == STAI_RUNNING_NO_WFE))
+    {
+        if ((timer_get_time_us() - t0) > 1000000U)
+        {
+            printf("ERROR: NPU timeout (1 s)\r\n");
+            return STAI_MODEL_ERROR;
+        }
+        ret = stai_ext_network_run_continue(stai_model_context);
+    }
     uint32_t elapsed_us = timer_get_time_us() - t0;
 
+    if (ret != STAI_DONE)
+    {
+        return STAI_MODEL_ERROR;
+    }
+
+    /* Réarme le réseau pour l'inférence suivante. */
+    ret = stai_ext_network_new_inference(stai_model_context);
     if (ret != STAI_SUCCESS)
     {
         return STAI_MODEL_ERROR;

@@ -58,6 +58,7 @@ N6_DRIVER_PATH = Drivers/STM32N6xx_HAL_Driver
 APP_SOURCES += Core/Src/main.c
 APP_SOURCES += Core/Src/board.c
 APP_SOURCES += Core/Src/fxls8974.c
+APP_SOURCES += Core/Src/wiring_probe.c
 APP_SOURCES += Core/Src/sensor_app.c
 APP_SOURCES += Core/Src/timer.c
 APP_SOURCES += Core/Src/retarget.c
@@ -196,8 +197,15 @@ LDFLAGS += -Wl,--print-memory-usage -Wl,--no-warn-rwx-segments
 ######################################
 # FSBL (XSPI boot loader, bare-metal: no HAL, no newlib runtime)
 ######################################
-# The FSBL is linked and runs from the SECURE download buffer (AXI SRAM2):
-#   0x34108000..0x34180000, image entry point = 0x34108004 (Reset_Handler).
+# Le FSBL est lié et s'exécute en AXI SRAM2 à 0x34180400 (comme les FSBL
+# d'exemple de ST). Son en-tête de boot (0x400 octets, checksum compris) est
+# généré par l'outil officiel STM32_SigningTool_CLI (-hv 2.3 -align) ; la
+# BootROM le copie à 0x34180000 et saute au Reset_Handler du FSBL.
+ifeq ($(OS),Windows_NT)
+SIGNING_TOOL ?= C:/Program Files/STMicroelectronics/STM32Cube/STM32CubeProgrammer/bin/STM32_SigningTool_CLI.exe
+else
+SIGNING_TOOL ?= $(firstword $(wildcard /tools/ST/STM32CubeProgrammer/bin/STM32_SigningTool_CLI $(HOME)/STMicroelectronics/STM32Cube/STM32CubeProgrammer/bin/STM32_SigningTool_CLI /opt/st/stm32cubeide_*/plugins/*cubeprogrammer*/tools/bin/STM32_SigningTool_CLI) STM32_SigningTool_CLI)
+endif
 FSBL_LDSCRIPT = ./FSBL/fsbl.ld
 FSBL_CFLAGS = $(CFLAGS_OTHERS) $(MCU) -DSTM32N657xx -I$(CMSIS_PATH)/Core/Include -I$(CMSIS_PATH)/Device/ST/STM32N6xx/Include $(OPT) -Wall -fdata-sections -ffunction-sections
 FSBL_LDFLAGS = $(MCU) -specs=nano.specs -T$(FSBL_LDSCRIPT) -lc -lm -lnosys
@@ -205,9 +213,9 @@ FSBL_LDFLAGS += -Wl,-Map=$(BUILD_DIR)/fsbl/$(TARGET)_fsbl.map,--cref -Wl,--gc-se
 FSBL_LDFLAGS += -Wl,--print-memory-usage -Wl,--no-warn-rwx-segments
 FSBL_OBJ = $(BUILD_DIR)/fsbl/fsbl.o
 FSBL_ASM_OBJ = $(BUILD_DIR)/fsbl/fsbl_startup.o
+FSBL_BLOB_OBJ = $(BUILD_DIR)/fsbl/app_blob.o
 FSBL_ELF = $(BUILD_DIR)/fsbl/$(TARGET)_fsbl.elf
 FSBL_BIN = $(BUILD_DIR)/fsbl/$(TARGET)_fsbl.bin
-FSBL_NOR_BIN = $(BUILD_DIR)/fsbl_nor.bin
 NOR_IMAGE = $(BUILD_DIR)/nor_image.bin
 
 ######################################
@@ -256,7 +264,7 @@ endef
 ############################ Targets ##########################
 .PHONY: clean release
 # default action: build all
-all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin $(FSBL_NOR_BIN) $(NOR_IMAGE)
+all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin $(NOR_IMAGE)
 
 release:
 	$(MAKE) BUILD_TYPE=release all
@@ -288,14 +296,15 @@ $(FSBL_OBJ): FSBL/fsbl.c FSBL/fsbl.ld | $(BUILD_DIR)/fsbl
 	$(CC) -c $(FSBL_CFLAGS) $< -o $@
 $(FSBL_ASM_OBJ): FSBL/fsbl_startup.s FSBL/fsbl.ld | $(BUILD_DIR)/fsbl
 	$(AS) -c $(ASFLAGS) $< -o $@
-$(FSBL_ELF): $(FSBL_OBJ) $(FSBL_ASM_OBJ) Makefile | $(BUILD_DIR)/fsbl
-	$(CC) $(FSBL_OBJ) $(FSBL_ASM_OBJ) $(FSBL_LDFLAGS) -o $@
+$(FSBL_BLOB_OBJ): FSBL/app_blob.s $(BUILD_DIR)/$(TARGET).bin | $(BUILD_DIR)/fsbl
+	$(AS) -c $(ASFLAGS) -I$(BUILD_DIR) $< -o $@
+$(FSBL_ELF): $(FSBL_OBJ) $(FSBL_ASM_OBJ) $(FSBL_BLOB_OBJ) Makefile | $(BUILD_DIR)/fsbl
+	$(CC) $(FSBL_OBJ) $(FSBL_ASM_OBJ) $(FSBL_BLOB_OBJ) $(FSBL_LDFLAGS) -o $@
 $(FSBL_BIN): $(FSBL_ELF)
 	$(BIN) $< $@
-$(FSBL_NOR_BIN): $(FSBL_BIN) $(FSBL_ELF) tools/mk_nor_image.py
-	$(PYTHON) tools/mk_nor_image.py header $(FSBL_BIN) $(FSBL_ELF) $@
-$(NOR_IMAGE): $(FSBL_NOR_BIN) $(BUILD_DIR)/$(TARGET).bin tools/mk_nor_image.py
-	$(PYTHON) tools/mk_nor_image.py assemble $< $(BUILD_DIR)/$(TARGET).bin $@
+# nor_image.bin = en-tête ST + FSBL + app incluse, à flasher à 0x70000000.
+$(NOR_IMAGE): $(FSBL_BIN)
+	"$(SIGNING_TOOL)" -bin $< -nk -of 0x80000000 -t fsbl -hv 2.3 -align -s -o $@
 
 ifeq ($(OS),Windows_NT)
 MKDIR_SUB = mkdir $(subst /,\,$1)

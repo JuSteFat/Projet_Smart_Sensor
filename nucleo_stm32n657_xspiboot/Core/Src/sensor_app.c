@@ -129,7 +129,14 @@ static void app_set_leds(uint8_t red_on, uint8_t green_on)
 static void app_state_init(app_state_machine_t *machine)
 {
 #if APP_DEBUG
-    printf("Init state\r\n");
+    /* Affiché seulement en entrant dans l'état (la boucle d'attente du
+     * bouton l'appelait des milliers de fois par seconde). */
+    static uint8_t s_was_idle = 0U;
+    if (!s_was_idle)
+    {
+        printf("Init state\r\n");
+    }
+    s_was_idle = (board_button_is_pressed() == 0U) ? 1U : 0U;
 #endif
     app_set_leds(0U, 1U);   /* green on : IDLE */
 
@@ -213,9 +220,19 @@ static void app_state_save(app_state_machine_t *machine)
      */
     if (board_accel_int1_is_high())
     {
+        uint32_t t0 = HAL_GetTick();
         while (board_accel_int1_is_high())
         {
-            __NOP();
+            if ((HAL_GetTick() - t0) > 500U)
+            {
+                /* Le capteur ne signale aucune donnée prête : sans ce délai,
+                 * la machine à états restait bloquée ici. */
+                printf("ERROR: INT1 (PC3) reste haute depuis 500 ms, "
+                       "BTN(PC13)=%d.\r\n",
+                       (int)HAL_GPIO_ReadPin(BUTTON_GPIO, BUTTON_PIN));
+                machine->current = APP_STATE_INIT;
+                return;
+            }
         }
         machine->current = APP_STATE_ACQUIRE;
     }
@@ -307,6 +324,21 @@ static void app_state_infer(app_state_machine_t *machine)
 {
 #if APP_DEBUG
     printf("Infer state\r\n");
+    {
+        /* Résumé de la séquence brute : vérifie que le capteur bouge. */
+        uint32_t n = s_sequence.x_accel.used;
+        int16_t xmin = 32767, xmax = -32768, ymin = 32767, ymax = -32768;
+        for (uint32_t i = 0U; i < n; i++)
+        {
+            int16_t vx = s_sequence.x_accel.data[i], vy = s_sequence.y_accel.data[i];
+            if (vx < xmin) { xmin = vx; }
+            if (vx > xmax) { xmax = vx; }
+            if (vy < ymin) { ymin = vy; }
+            if (vy > ymax) { ymax = vy; }
+        }
+        printf("SEQ: n=%lu x=[%d..%d] y=[%d..%d]\r\n", (unsigned long)n,
+               (int)xmin, (int)xmax, (int)ymin, (int)ymax);
+    }
 #endif
     app_set_leds(1U, 1U);   /* red + green : inference + transmission */
 

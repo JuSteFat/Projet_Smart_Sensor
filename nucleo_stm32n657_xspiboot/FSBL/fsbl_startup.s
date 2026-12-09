@@ -4,9 +4,9 @@
   * @brief   Minimal FSBL startup: vector table + Reset_Handler (Cortex-M55)
   *
   * The BootROM jumps to the entry point declared in the FSBL image header:
-  * 0x34108004 = Reset_Handler below. r0 contains the boot context; it is
+  * Reset_Handler below (0x34180421). r0 contains the boot context; it is
   * ignored. The MSP is set explicitly to the top of the download buffer
-  * (0x34180000) so the FSBL works whatever the BootROM left in the stack
+  * (0x34200000) so the FSBL works whatever the BootROM left in the stack
   * register. Interrupts stay disabled until the jump to the application.
   *
   * Note: symbols are referenced without `| 1` - the .thumb state already
@@ -19,7 +19,7 @@
   .fpu softvfp
   .thumb
 
-  /* Vector table: MUST be placed at the FSBL load address (0x34108000) */
+  /* Vector table: MUST be placed at the FSBL load address (0x34180400) */
   .section .isr_vector, "a", %progbits
   .global g_pfnVectors
   .type g_pfnVectors, %object

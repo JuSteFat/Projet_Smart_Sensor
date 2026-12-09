@@ -32,7 +32,7 @@
 /* PLL1: 800 MHz - feeds IC2 (SYSCLK/2 -> 400 MHz), IC6 and IC11 (redundant) */
 /* PLL2: 600 MHz - feeds IC1 (CPUCLK/1 -> 600 MHz)                           */
 
-static HAL_StatusTypeDef clock_osc_config_hse(RCC_OscInitTypeDef *osc)
+__attribute__((unused)) static HAL_StatusTypeDef clock_osc_config_hse(RCC_OscInitTypeDef *osc)
 {
   /*
    * Variant A : HSE 24 MHz (board crystal, see stm32n6xx_hal_conf.h).
@@ -145,51 +145,47 @@ void SystemClock_Config(void)
 {
   RCC_OscInitTypeDef osc = {0};
   RCC_ClkInitTypeDef clk = {0};
-  HAL_StatusTypeDef status;
-  int hse_ok = 0;
 
-  /* Try the HSE variant first, fall back to HSI if it fails. */
-  status = clock_osc_config_hse(&osc);
-  if (status == HAL_OK)
+  /*
+   * Configuration HSI 64 MHz, identique à SystemClock_Config_HSI_no_overdrive
+   * de l'exemple ST hello_world (STEdgeAI 3.0).
+   *
+   * La variante HSE (clock_osc_config_hse) n'est plus utilisée : sur la
+   * NUCLEO-N657X0-Q, le HSE 24 MHz est un oscillateur externe
+   * (fichier carte CubeMX : « HSE-External-Oscillator »), pas un quartz ;
+   * le démarrer en mode quartz (RCC_HSE_ON) figeait la carte dans
+   * SystemClock_Config(), débogueur compris.
+   *
+   * Boot NOR : la BootROM (et donc le FSBL) laisse le CPU et le bus système
+   * sur IC1/IC2, alimentés par les PLL. HAL_RCC_OscConfig() refuse de
+   * reconfigurer une PLL en service et renvoie HAL_ERROR : la carte restait
+   * alors bloquée ci-dessous, avant toute initialisation de la console.
+   * En mode dev (app chargée par GDB), le CPU tourne déjà sur HSI et le
+   * problème n'apparaît pas. On repasse donc d'abord sur HSI, comme le FSBL
+   * de l'exemple ST SNS (STEdgeAI 3.0, FSBL/Src/main.c).
+   */
+  HAL_RCC_GetClockConfig(&clk);
+  if ((clk.CPUCLKSource == RCC_CPUCLKSOURCE_IC1) ||
+      (clk.SYSCLKSource == RCC_SYSCLKSOURCE_IC2_IC6_IC11))
   {
-    hse_ok = 1;
-    status = clock_clk_config(&clk);
+    clk.ClockType    = (RCC_CLOCKTYPE_CPUCLK | RCC_CLOCKTYPE_SYSCLK);
+    clk.CPUCLKSource = RCC_CPUCLKSOURCE_HSI;
+    clk.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
+    if (HAL_RCC_ClockConfig(&clk) != HAL_OK)
+    {
+      for (;;)
+      {
+        __NOP();
+      }
+    }
   }
+  clk = (RCC_ClkInitTypeDef){0};
 
-  if (status != HAL_OK)
+  if ((clock_osc_config_hsi(&osc) != HAL_OK) || (clock_clk_config(&clk) != HAL_OK))
   {
-    if (hse_ok)
-    {
-      printf("CLOCK: clock switch failed (HSE PLLs on), falling back to HSI.\r\n");
-    }
-    else
-    {
-      printf("CLOCK: HSE %lu Hz did not start, falling back to HSI %lu Hz.\r\n",
-             (unsigned long)HSE_VALUE, (unsigned long)HSI_VALUE);
-    }
-    status = clock_osc_config_hsi(&osc);
-    if (status == HAL_OK)
-    {
-      status = clock_clk_config(&clk);
-    }
-  }
-
-  if (status != HAL_OK)
-  {
-    printf("CLOCK: fatal configuration failure.\r\n");
     for (;;)
     {
       __NOP();
     }
   }
-
-  /* Report the resulting clock tree on the console. */
-  printf("CLOCK: CPUCLK = %lu Hz, SYSCLK = %lu Hz, HCLK = %lu Hz, "
-         "PCLK1 = %lu Hz, PCLK2 = %lu Hz (%s)\r\n",
-         (unsigned long)HAL_RCC_GetCpuClockFreq(),
-         (unsigned long)HAL_RCC_GetSysClockFreq(),
-         (unsigned long)HAL_RCC_GetHCLKFreq(),
-         (unsigned long)HAL_RCC_GetPCLK1Freq(),
-         (unsigned long)HAL_RCC_GetPCLK2Freq(),
-         hse_ok ? "HSE" : "HSI");
 }

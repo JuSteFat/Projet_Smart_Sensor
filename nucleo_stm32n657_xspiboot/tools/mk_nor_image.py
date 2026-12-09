@@ -2,6 +2,9 @@
 """Build the XSPI sNOR boot images for the STM32N657 NUCLEO board.
 
 Usage:
+  (Obsolète : le Makefile génère désormais l'en-tête du FSBL avec
+  STM32_SigningTool_CLI ; la sous-commande `header` ci-dessous n'est plus
+  utilisée et son en-tête maison n'a jamais démarré sur la carte.)
   python tools/mk_nor_image.py header <fsbl.bin> <fsbl.elf> <fsbl_nor.bin>
       fsbl_nor.bin = 512-byte image header (UM3234 Table 32) + fsbl payload,
       payload padded to a 32-byte boundary with 0xFF.

@@ -28,9 +28,17 @@
 #include <stdio.h>
 
 #include "main.h"
+#include "boot_led.h"
 #include "system_clock_config.h"
 #if APP_INFERENCE_MODE
 #include "hw_init.h"
+#include "wiring_probe.h"
+
+/* Détection automatique du câblage (wiring_probe.c) : désactivée, le
+ * câblage par défaut de board.h répond. Mettre à 1 pour la relancer. */
+#ifndef WIRING_PROBE_ENABLE
+#define WIRING_PROBE_ENABLE 0
+#endif
 #endif
 
 /*! Vector table base, defined by the startup file (startup_stm32n657xx.s,
@@ -100,6 +108,10 @@ int main(void)
 {
     set_vector_table_addr();
 
+    /* Repères de boot (cf. boot_led.h) : LD2 seule = app démarrée. */
+    boot_led_init();
+    boot_led_on(BOOT_LED2);
+
     HAL_Init();
 
     system_init_post();
@@ -114,18 +126,75 @@ int main(void)
 
     /* Configure the system clock (HSE 24 MHz, HSI 64 MHz fallback). */
     SystemClock_Config();
+    boot_led_on(BOOT_LED3);   /* repère : horloges OK */
 
     /* Clear SLEEPDEEP bit of Cortex System Control Register */
     CLEAR_BIT(SCB->SCR, SCB_SCR_SLEEPDEEP_Msk);
 
     board_init();
     timer_init();
+    boot_led_off(BOOT_LED2);  /* repère : board_init() OK */
+#if APP_DEBUG
+    /* Niveaux bruts au repos : bouton (PC13) et data-ready du capteur (PC3). */
+    printf("GPIO: BTN(PC13)=%d INT1(PC3)=%d\r\n",
+           (int)HAL_GPIO_ReadPin(BUTTON_GPIO, BUTTON_PIN),
+           (int)HAL_GPIO_ReadPin(ACCEL_INT1_GPIO, ACCEL_INT1_PIN));
+#endif
+
+#if APP_DEBUG
+    printf("\r\nApp started\r\n");
+    printf("CLOCK: CPUCLK = %lu Hz, SYSCLK = %lu Hz, HCLK = %lu Hz\r\n",
+           (unsigned long)HAL_RCC_GetCpuClockFreq(),
+           (unsigned long)HAL_RCC_GetSysClockFreq(),
+           (unsigned long)HAL_RCC_GetHCLKFreq());
+#endif
+
+    /* Détection automatique du câblage de la souris (wiring_probe.c) :
+     * trouve quelle broche de CN3 porte SCK / MISO / MOSI / CS / INT. */
+#if WIRING_PROBE_ENABLE
+    (void)wiring_probe_run();
+    wiring_probe_int1_before();
+#endif
 
     if (fxls8974_init() != HAL_OK)
     {
         printf("ERROR: FXLS8974 initialization failed.\r\n");
         Error_Handler();
     }
+#if WIRING_PROBE_ENABLE
+    wiring_probe_int1_after();
+#endif
+
+#if APP_DEBUG
+    /* Test du capteur : 20 mesures brutes sur 4 s (bouger la souris). */
+    printf("TEST CAPTEUR : bouge la souris pendant 4 s\r\n");
+    for (int i = 0; i < 20; i++)
+    {
+        int16_t tx_ = 0, ty_ = 0;
+        (void)fxls8974_read_accel(&tx_, &ty_);
+        printf("  mesure %2d : x=%6d  y=%6d\r\n", i, (int)tx_, (int)ty_);
+        delay_ms(200U);
+    }
+
+    /* Test des LED de la souris (rangée LED de la nappe : PF5 rouge,
+     * PF6 vert, PA2 bleu, actives à l'état bas). */
+    static const struct { GPIO_TypeDef *port; uint16_t pin; const char *nom; } k_leds[3] =
+    {
+        { LED_RED_GPIO,   LED_RED_PIN,   "ROUGE" },
+        { LED_GREEN_GPIO, LED_GREEN_PIN, "VERTE" },
+        { LED_BLUE_GPIO,  LED_BLUE_PIN,  "BLEUE" },
+    };
+    for (int i = 0; i < 3; i++)
+    {
+        LED_OFF(LED_RED_GPIO, LED_RED_PIN);
+        LED_OFF(LED_GREEN_GPIO, LED_GREEN_PIN);
+        LED_OFF(LED_BLUE_GPIO, LED_BLUE_PIN);
+        LED_ON(k_leds[i].port, k_leds[i].pin);
+        printf("TEST LED souris : %s\r\n", k_leds[i].nom);
+        delay_ms(1000U);
+    }
+    LED_OFF(LED_BLUE_GPIO, LED_BLUE_PIN);
+#endif
 
     /*
      * Initialize the STAI model when inference mode is enabled.
@@ -141,6 +210,9 @@ int main(void)
      * RISAF en dernier (chaque mémoire doit être horlogée avant).
      */
     NPU_Config();
+#if APP_DEBUG
+    printf("NPU_Config OK\r\n");
+#endif
     int nor_ok = (XSPI_NOR_Config() == 0);
     RISAF_Config();
 
@@ -156,6 +228,14 @@ int main(void)
     if (nor_ok && (stai_model_init() == STAI_MODEL_OK))
     {
         app_init_model();
+#if APP_DEBUG
+        printf("MODEL: init OK\r\n");
+#endif
+    }
+    else
+    {
+        printf("MODEL: init failed (NOR %s), acquisition seule.\r\n",
+               nor_ok ? "OK" : "KO");
     }
 #endif
 

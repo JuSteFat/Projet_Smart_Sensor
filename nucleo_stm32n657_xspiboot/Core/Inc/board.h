@@ -10,13 +10,12 @@
  *          sheet, rows 10-17). The full block map - including the
  *          forbidden pins - is in the "Sensor header" section below.
  *
- *          Console: USART6, wired internally by the board to the ST-Link
- *          VCP (nets STLK_VCP_TX/PG14 and STLK_VCP_RX/PG9, "STM32" sheet):
- *          the console is the St-Link USB virtual COM port, no external
- *          USB-TTL bridge is involved.
+ *          Console: USART1 sur PE5 (VCP_TX du ST-Link, cf. fichier carte
+ *          CubeMX NUCLEO-N657X0-Q) : la console est le port COM virtuel
+ *          USB du ST-Link, sans adaptateur USB-TTL externe.
  *
  *          MCU pin / AF checks are against DS14791 Rev 11 where a
- *          datasheet cell is cited. The USART6 AF index (AF7) is the one
+ *          datasheet cell is cited. The USART1 AF index (AF7) is the one
  *          provided by the STEdgeAI 4.0 HAL (stm32n6xx_hal_gpio_ex.h);
  *          the SPI3 AF indices are only needed for the future
  *          hardware-SPI3 variant (see the SPI section) and the exact
@@ -31,7 +30,7 @@
 #include "stm32n6xx_hal_uart_ex.h"
 
 /* Peripheral handles, defined in board.c. */
-extern UART_HandleTypeDef huart6;
+extern UART_HandleTypeDef huart_console;
 
 /*******************************************************************************
  * Board identification
@@ -42,25 +41,24 @@ extern UART_HandleTypeDef huart6;
  * Debug / console UART
  ******************************************************************************/
 /*!
- * The serial console (printf + data streaming) is routed on USART6,
+ * The serial console (printf + data streaming) is routed on USART1,
  * TX only.
  *
- * On the NUCLEO-STM32N657X0-Q the St-Link VCP is wired internally to
- * USART6 (schematic MB1940 Rev C 02, "STM32" sheet): net STLK_VCP_TX /
- * PG14 = USART6_TX, net STLK_VCP_RX / PG9 = USART6_RX. PG9/PG14 are DNF
- * on the expansion headers (CN2 p22/p15): the connection is internal to
- * the NUCLEO, the host reads the St-Link USB virtual COM port.
+ * Sur la NUCLEO-N657X0-Q, le VCP du ST-Link est relié à PE5 (VCP_TX) /
+ * PE6 (VCP_RX) : fichier carte CubeMX
+ * M04_Nucleo_NUCLEO-N657X0-Q_STM32N657X0H_Board_AllConfig.ioc.
+ * PE5 = USART1_TX sur AF7 (base GPIO CubeMX, HAL GPIO_AF7_USART1).
+ * L'ancienne console USART6 / PG14 n'arrive pas au ST-Link : aucun
+ * caractère n'était reçu sur /dev/ttyACM0.
  *
  * The protocol is output-only ("x: <v> y: <v>" lines + "End"), so no RX
- * pin is needed. PG14 = USART6_TX on AF7 (HAL AF table: USART6 is mapped
- * on AF7 only); if the first printf does not reach the COM port, re-check
- * the AF index of USART6_TX on PG14 in the datasheet AF tables.
+ * pin is needed.
  */
-#define CONSOLE_UART_HANDLE   huart6
-#define CONSOLE_UART_INSTANCE USART6
-#define CONSOLE_UART_TX_GPIO  GPIOG
-#define CONSOLE_UART_TX_PIN   GPIO_PIN_14   /* USART6_TX on PG14, AF7 -> St-Link VCP */
-#define CONSOLE_UART_AF       GPIO_AF7_USART6
+#define CONSOLE_UART_HANDLE   huart_console
+#define CONSOLE_UART_INSTANCE USART1
+#define CONSOLE_UART_TX_GPIO  GPIOE
+#define CONSOLE_UART_TX_PIN   GPIO_PIN_5    /* USART1_TX on PE5, AF7 -> St-Link VCP */
+#define CONSOLE_UART_AF       GPIO_AF7_USART1
 
 #define CONSOLE_BAUDRATE      460800U   /* keep in sync with the Python host tools */
 
@@ -68,7 +66,8 @@ extern UART_HandleTypeDef huart6;
  * User button
  ******************************************************************************/
 /*!
- * Standard NUCLEO user button (B1): active low, pressed = 0.
+ * NUCLEO-N657X0-Q user button (B1): active HIGH, pressed = 1 (UM3417),
+ * input with pull-down.
  * Wired on sensor-header pin p21 (r11L).
  * PC13 is a clean GPIO pin on the STM32N657 (no alternate functions,
  * DS14791 table 20 - no AF cell on this pin).
@@ -80,8 +79,10 @@ extern UART_HandleTypeDef huart6;
  * User LEDs
  ******************************************************************************/
 /*!
- * Three application LEDs on the sensor board, active low (driving the pin
- * low lights the LED), fed from the sensor-header 3.3 V (CN3 p29).
+ * Three application LEDs on the sensor board (RGB LED of the mouse),
+ * ACTIVE HIGH: driving the pin high lights the LED. Vérifié sur la carte
+ * le 09/12/2026 : avec la logique active bas, le test rouge/vert/bleu
+ * affichait cyan/magenta/jaune (les deux autres couleurs allumées).
  * Plain GPIO outputs (no AF set). The pins sit on ARD_xD nets - usable,
  * no Arduino shield is mounted on the board.
  */
@@ -92,12 +93,14 @@ extern UART_HandleTypeDef huart6;
 #define LED_BLUE_GPIO         GPIOA    /* PA2, CN3 p32 (r16R) - ARD_A2D */
 #define LED_BLUE_PIN          GPIO_PIN_2
 
-#define LED_ON_LOGIC          0U   /*!< Pin level that lights a (active-low) LED */
-#define LED_OFF_LOGIC         1U
+#define LED_ON_LOGIC          1U   /*!< Pin level that lights an (active-high) LED */
+#define LED_OFF_LOGIC         0U
 
-#define LED_ON(gpio, pin)     HAL_GPIO_WritePin((gpio), (pin), GPIO_PIN_RESET)
-#define LED_OFF(gpio, pin)    HAL_GPIO_WritePin((gpio), (pin), GPIO_PIN_SET)
-#define LED_TOGGLE(gpio, pin) HAL_GPIO_TogglePin((gpio), (pin))
+/* Passent par board_led_write() : une LED dont la broche a été prise par le
+ * capteur (détection automatique du câblage, wiring_probe.c) est ignorée. */
+#define LED_ON(gpio, pin)     board_led_write((gpio), (pin), GPIO_PIN_SET)
+#define LED_OFF(gpio, pin)    board_led_write((gpio), (pin), GPIO_PIN_RESET)
+#define LED_TOGGLE(gpio, pin) board_led_toggle((gpio), (pin))
 
 /*******************************************************************************
  * FXLS8974 accelerometer : bit-banged SPI bus + INT1 line
@@ -126,28 +129,57 @@ extern UART_HandleTypeDef huart6;
  * Speed: the bit-banged clock targets ~1 MHz (FXLS8974 maximum SPI clock
  * is 10 MHz).
  */
-#define SPI_SCK_GPIO          GPIOC
-#define SPI_SCK_PIN           GPIO_PIN_10   /* PC10, CN3 p28 (r14R) */
-#define SPI_MISO_GPIO         GPIOC
-#define SPI_MISO_PIN          GPIO_PIN_14   /* PC14, CN3 p27 (r14L) */
-#define SPI_MOSI_GPIO         GPIOC
-#define SPI_MOSI_PIN          GPIO_PIN_12   /* PC12, CN3 p34 (r17R) */
-#define SPI_CS_GPIO           GPIOC
-#define SPI_CS_PIN            GPIO_PIN_15   /* PC15, CN3 p25 (r13L), software CS */
+/*
+ * Broches du capteur : variables (g_accel_pins, board.c) et non plus
+ * constantes. Valeurs par défaut = câblage prévu ci-dessous ; au démarrage,
+ * wiring_probe_run() les remplace par le câblage réellement trouvé.
+ *
+ * Câblage prévu. MISO et CS : le sujet (annexe, Figure 8) prévoit PC14 et
+ * PC15, mais sur la NUCLEO-N657X0-Q d'usine ces broches sont reliées au
+ * quartz 32 kHz et PAS au morpho (UM3417 §7.5.1 : R36/R39 non montées ;
+ * vérifié sur la carte, le quartz démarre). Numéros CN3 = UM3417 tableau 20.
+ *   SCK  -> PC10 (CN3 30)     MISO -> PE4 (CN3 21)
+ *   MOSI -> PC12 (CN3 36)     CS   -> PH4 (CN3 26)
+ *   INT1 -> PC3  (CN3 25)     VDD  -> VDDIO5 (CN3 31), GND -> CN3 22
+ */
+typedef struct
+{
+    GPIO_TypeDef *port;   /*!< NULL = non utilisée */
+    uint16_t      pin;
+} board_pin_t;
+
+typedef struct
+{
+    board_pin_t sck, miso, mosi, cs, int1;
+    board_pin_t vcc;      /*!< GPIO qui alimente la souris (secours), sinon NULL */
+    board_pin_t vcc2;     /*!< 2e GPIO d'alimentation (VDDIO), sinon NULL */
+    board_pin_t gnd;      /*!< GPIO servant de masse à la souris (secours), sinon NULL */
+} accel_pins_t;
+
+extern accel_pins_t g_accel_pins;
+
+#define SPI_SCK_GPIO          (g_accel_pins.sck.port)
+#define SPI_SCK_PIN           (g_accel_pins.sck.pin)
+#define SPI_MISO_GPIO         (g_accel_pins.miso.port)
+#define SPI_MISO_PIN          (g_accel_pins.miso.pin)
+#define SPI_MOSI_GPIO         (g_accel_pins.mosi.port)
+#define SPI_MOSI_PIN          (g_accel_pins.mosi.pin)
+#define SPI_CS_GPIO           (g_accel_pins.cs.port)
+#define SPI_CS_PIN            (g_accel_pins.cs.pin)
 
 /*!
  * Bit-banged SCK half-period padding (busy-wait iterations) - ~1 MHz SCK
  * at a 600 MHz core. Increase it if the sensor does not answer at
  * bring-up.
  */
-#define SPI_BITBANG_DELAY     10U
+#define SPI_BITBANG_DELAY     200U   /* ralenti (~250 kHz) : fils volants */
 
 /*!
  * Accelerometer data-ready interrupt (FXLS8974 INT1, open drain, active
- * low), plain GPIO input with pull-up on PC3 (CN3 p23, r12L).
+ * low), plain GPIO input with pull-up (PC3 par défaut).
  */
-#define ACCEL_INT1_GPIO       GPIOC
-#define ACCEL_INT1_PIN        GPIO_PIN_3
+#define ACCEL_INT1_GPIO       (g_accel_pins.int1.port)
+#define ACCEL_INT1_PIN        (g_accel_pins.int1.pin)
 
 /*******************************************************************************
  * Sensor header : CN3 p19..p34 (2x8, rows 10-17) - full block map
@@ -199,7 +231,7 @@ void board_init_console_uart(void);
 void board_init_leds(void);
 
 /*!
- * @brief Initialize the user button (GPIO input, pull-up).
+ * @brief Initialize the user button (GPIO input, pull-down).
  */
 void board_init_button(void);
 
@@ -238,6 +270,18 @@ uint8_t board_button_is_pressed(void);
  * @return 1U if the pin reads high, 0U if low (data-ready = low).
  */
 uint8_t board_accel_int1_is_high(void);
+
+/*!
+ * @brief 1 si la broche est utilisée par le capteur (SPI, INT1, VCC/GND
+ *        de secours), 0 sinon.
+ */
+uint8_t board_pin_is_claimed(GPIO_TypeDef *port, uint16_t pin);
+
+/*! @brief Écrit une LED, sauf si sa broche est prise par le capteur. */
+void board_led_write(GPIO_TypeDef *port, uint16_t pin, GPIO_PinState state);
+
+/*! @brief Inverse une LED, sauf si sa broche est prise par le capteur. */
+void board_led_toggle(GPIO_TypeDef *port, uint16_t pin);
 
 #if defined(__cplusplus)
 }

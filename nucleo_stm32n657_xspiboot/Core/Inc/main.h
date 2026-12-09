@@ -27,7 +27,7 @@
  * 0U : silence them (production)
  */
 #ifndef APP_DEBUG
-#define APP_DEBUG 0U
+#define APP_DEBUG 1U
 #endif
 
 /**

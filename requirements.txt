@@ -3,3 +3,4 @@ tensorflow
 tensorboard
 numpy
 scikit-learn
+pyserial
