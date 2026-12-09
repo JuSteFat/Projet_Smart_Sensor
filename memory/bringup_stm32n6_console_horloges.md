@@ -335,7 +335,6 @@ Reste à faire :
   C après LSE on/off, en OPI DTR uniquement ; registres AHB5ENR, XSPIM_CR,
   SVMCR3, DBPCR affichés.
 
-claude --dangerously-skip-permissions --resume a902b3a9-1037-4971-854d-3e5606089bba
 ## 12. Session du 09/12/2026 — souris, NOR, inférence, LED
 
 ### Bug de la séance précédente (capteur muet, `WHO_AM_I = 0xff`)
