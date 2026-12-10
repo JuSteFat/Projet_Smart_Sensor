@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    network.h
   * @author  STEdgeAI
-  * @date    2026-11-30 10:46:22
+  * @date    2026-12-10 10:53:48
   * @brief   Minimal description of the generated c-implemention of the network
   ******************************************************************************
   * @attention

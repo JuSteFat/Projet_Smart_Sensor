@@ -78,11 +78,25 @@ venv/bin/python tools/console.py --raw --log session.txt
   probabilité (`p = (q + 128) / 256`) + temps NPU.
 - `--flash` dit quand mettre BOOT1 sur 2-3 puis le remettre sur 1-2, et
   rappelle le jumper en cas d'échec d'effacement. Pas d'effacement complet.
+- Après le flash (et avec `--replug` seul), coupure d'alimentation guidée :
+  le script détecte le débranchement puis le rebranchement du ST-Link (VID
+  `0x0483`) avant d'ouvrir la console. Nécessaire pour débloquer XSPI2
+  (cf. §12, NOR BUSY après RESET). Sur `NOR tentative … failed`, la console
+  rappelle de débrancher l'USB.
 - **Journal automatique** : chaque session va dans
   `tools/logs/console_AAAAMMJJ_HHMMSS.log` et `tools/logs/latest.log` (écrasé à
   chaque lancement ; c'est celui à relire pour diagnostiquer). En-tête
   `=== Session … nor_image.bin : taille, date ===` pour vérifier quelle image
   tournait. `--no-log` pour désactiver ; `tools/logs/` est ignoré par Git.
+- **Reconstitution des tracés** (`tools/trace_view.py`, 10/12/2026) :
+  `console.py --plot` (direct) ou `trace_view.py [journal]` (relecture,
+  défaut `tools/logs/latest.log`). Double intégration de l'accélération,
+  vitesse ramenée à 0 au début et à la fin, **axes X et Y inversés** (sinon
+  les chiffres du dataset apparaissent tournés de 180°). Utilise le bloc
+  `RAW: n` (firmware, `APP_DUMP_RAW 1U` dans `main.h`, ~1 s d'envoi) et la
+  ligne `IN:` (entrée int8 du NPU). `--save` : touches 0-9 = CSV `X,Y` dans
+  `user_dataset/<chiffre>/`. Le prétraitement Python est dans
+  `ml/preprocessing.py` (numpy seul) pour ne pas charger TensorFlow.
 - Fermer toute autre console avant : deux programmes ne peuvent pas lire le
   même port proprement (les octets sont partagés entre lecteurs).
 

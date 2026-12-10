@@ -24,8 +24,13 @@
 #include "fxls8974.h"
 #include "timer.h"
 #include "model/stai_model.h"
+#include "preprocess.h"
 
 #include <stdio.h>
+
+#if APP_LIST_SIZE > PREPROC_MAX_SAMPLES
+#error "APP_LIST_SIZE depasse PREPROC_MAX_SAMPLES (preprocess.h)"
+#endif
 
 /*******************************************************************************
  * Module internals
@@ -147,6 +152,11 @@ static void app_state_init(app_state_machine_t *machine)
     {
         /* Debounce the press (contact bounce) before starting. */
         delay_ms(APP_BUTTON_DEBOUNCE_MS);
+#if APP_DEBUG
+        /* Un seul message par tracé : ACQUIRE / SAVE alternent à chaque
+         * échantillon, un printf par état inondait la console. */
+        printf("Acquire state\r\n");
+#endif
         machine->current = APP_STATE_ACQUIRE;
     }
     else
@@ -162,9 +172,6 @@ static void app_state_init(app_state_machine_t *machine)
  */
 static void app_state_acquire(app_state_machine_t *machine)
 {
-#if APP_DEBUG
-    printf("Acquire state\r\n");
-#endif
     app_set_leds(1U, 0U);   /* red on : acquiring */
 
     if (fxls8974_read_accel(&s_sample_x, &s_sample_y) != HAL_OK)
@@ -189,9 +196,6 @@ static void app_state_acquire(app_state_machine_t *machine)
  */
 static void app_state_save(app_state_machine_t *machine)
 {
-#if APP_DEBUG
-    printf("Save state\r\n");
-#endif
     app_set_leds(1U, 0U);   /* red on : still acquiring */
 
     if (s_sequence.x_accel.used >= APP_LIST_SIZE)
@@ -273,25 +277,81 @@ static void app_state_send(app_state_machine_t *machine)
     machine->current = APP_STATE_INIT;
 }
 
+/*! Nombre maximal de classes en sortie du réseau (10 chiffres). */
+#define APP_MAX_CLASSES 16U
+
+/**
+ * @brief Indice de la valeur maximale d'un vecteur int8 (premier en cas
+ *        d'égalité).
+ */
+static uint32_t app_argmax_s8(const int8_t *v, uint32_t n)
+{
+    uint32_t best = 0U;
+    for (uint32_t k = 1U; k < n; k++)
+    {
+        if (v[k] > v[best])
+        {
+            best = k;
+        }
+    }
+    return best;
+}
+
+/**
+ * @brief Probabilité (%) d'une sortie quantifiée :
+ *        p = scale * (q - zero_point), paramètres générés par STEdgeAI.
+ */
+static uint32_t app_q_to_pct(int8_t q)
+{
+    float scale = 1.0f / 256.0f;
+    int32_t zero_point = -128;
+    (void)stai_model_get_output_quant(&scale, &zero_point);
+    float pct = 100.0f * scale * (float)((int32_t)q - zero_point);
+    if (pct < 0.0f)
+    {
+        pct = 0.0f;
+    }
+    return (uint32_t)(pct + 0.5f);
+}
+
+/**
+ * @brief Inverse l'ordre temporel d'un tenseur (rows x cols) int8, canal
+ *        en dernier : la ligne t devient la ligne rows - 1 - t.
+ *
+ *        Tracer un chiffre à l'envers donne les mêmes accélérations lues à
+ *        rebours (sans changement de signe : il s'inverse deux fois à
+ *        l'intégration), d'où cette simple inversion.
+ */
+static void app_reverse_rows(int8_t *data, uint32_t rows, uint32_t cols)
+{
+    for (uint32_t a = 0U, b = rows - 1U; a < b; a++, b--)
+    {
+        for (uint32_t c = 0U; c < cols; c++)
+        {
+            int8_t tmp = data[a * cols + c];
+            data[a * cols + c] = data[b * cols + c];
+            data[b * cols + c] = tmp;
+        }
+    }
+}
+
 /**
  * @brief Preprocess the collected X/Y sequence into the model input tensor.
  *
- *        The collected sequence is given in sensor units (int16 LSBs,
- *        see FXLS8974_CURRENT_SENS) and the input tensor shape/format is
- *        intentionally generic (it comes from the generated network, see
- *        stai_model.h).
- *
- *        TODO : implement the preprocessing expected by the model
- *        (unit conversion, normalization / int8 quantization with the
- *        model scale & zero point, tensor layout, zero padding to the
- *        input size).
+ *        Pipeline identique à l'entraînement (preprocess_sequence() de
+ *        ml/poc_autokeras.py, porté dans preprocess.c) : suppression des
+ *        zéros, recadrage sur la zone active, passe-bas, rééchantillonnage
+ *        à 128 points, normalisation RMS, puis quantification int8 avec
+ *        l'échelle / le zéro du tenseur d'entrée généré par STEdgeAI.
+ *        Disposition du tenseur : (128, 2) canal en dernier, X puis Y.
+ *        Vérifié sur PC contre Python : tools/preprocess_check.py.
  *
  * @param x          Collected X samples (s_sequence.x_accel.data).
  * @param y          Collected Y samples (s_sequence.y_accel.data).
  * @param used       Number of valid samples in x/y.
  * @param input      Model input tensor (stai_model_get_input()).
  * @param input_size Size of the input tensor in bytes.
- * @return HAL_OK.
+ * @return HAL_OK, or HAL_ERROR (sequence vide, tenseur inattendu).
  */
 static HAL_StatusTypeDef app_preprocess_sequence(const int16_t *x,
                                                  const int16_t *y,
@@ -299,13 +359,44 @@ static HAL_StatusTypeDef app_preprocess_sequence(const int16_t *x,
                                                  uint8_t *input,
                                                  uint32_t input_size)
 {
-    (void)x;
-    (void)y;
-    (void)used;
-    (void)input;
-    (void)input_size;
+    static float s_features[PREPROC_SEQ_LEN * PREPROC_CHANNELS];
+    float scale;
+    int32_t zero_point;
+    uint8_t is_signed;
 
-    /* Intentionally left empty : to be implemented. */
+    if ((input == NULL) ||
+        (input_size != PREPROC_SEQ_LEN * PREPROC_CHANNELS * sizeof(int8_t)))
+    {
+        printf("PREPROCESS: taille du tenseur d'entree inattendue (%lu octets).\r\n",
+               (unsigned long)input_size);
+        return HAL_ERROR;
+    }
+
+    if ((stai_model_get_input_quant(&scale, &zero_point, &is_signed) != STAI_MODEL_OK) ||
+        (is_signed == 0U) || (scale <= 0.0f))
+    {
+        printf("PREPROCESS: entree int8 attendue.\r\n");
+        return HAL_ERROR;
+    }
+
+    if (preprocess_sequence_f32(x, y, used, s_features) != 0)
+    {
+        printf("PREPROCESS: sequence invalide (n=%lu).\r\n", (unsigned long)used);
+        return HAL_ERROR;
+    }
+
+    preprocess_quantize_s8(s_features, scale, zero_point, (int8_t *)input);
+
+#if APP_DEBUG
+    /* Entrée int8 envoyée au NPU : permet de rejouer l'inférence sur PC. */
+    printf("IN:");
+    for (uint32_t i = 0U; i < input_size; i++)
+    {
+        printf(" %d", (int)((int8_t *)input)[i]);
+    }
+    printf("\r\n");
+#endif
+
     return HAL_OK;
 }
 
@@ -340,6 +431,18 @@ static void app_state_infer(app_state_machine_t *machine)
                (int)xmin, (int)xmax, (int)ymin, (int)ymax);
     }
 #endif
+
+#if APP_DUMP_RAW
+    /* Séquence brute complète (unités capteur), pour reconstituer le tracé
+     * sur PC (tools/trace_view.py). Envoyée avant l'inférence : le bloc
+     * RESULT reste le dernier, comme attendu par la console. */
+    printf("RAW: %lu\r\n", (unsigned long)s_sequence.x_accel.used);
+    for (uint32_t i = 0U; i < s_sequence.x_accel.used; i++)
+    {
+        printf("%d %d\n", (int)s_sequence.x_accel.data[i],
+               (int)s_sequence.y_accel.data[i]);
+    }
+#endif
     app_set_leds(1U, 1U);   /* red + green : inference + transmission */
 
     /* 1. Preprocess the raw X/Y sequence into the model input tensor. */
@@ -350,36 +453,123 @@ static void app_state_infer(app_state_machine_t *machine)
                                 s_model_input_size) != HAL_OK)
     {
         printf("PREPROCESS: failed.\r\n");
+        app_list_init(&s_sequence.x_accel);
+        app_list_init(&s_sequence.y_accel);
+        printf("End\r\n");
+        machine->current = APP_STATE_INIT;
+        return;
     }
 
     /* 2. Run the model on the NPU and time it (DWT, us). */
     uint32_t inference_us = 0U;
     stai_model_status_t status = stai_model_run(&inference_us);
 
+    /* Sortie 0 de la passe normale : copiée avant une éventuelle 2e passe
+     * (le runtime réécrit le même tampon). */
+    int8_t best[APP_MAX_CLASSES];
+    uint32_t best_len = 0U;
+    const uint8_t *out0 = NULL;
+    if ((status == STAI_MODEL_OK) &&
+        (stai_model_get_number_of_outputs() == 1U) &&
+        (stai_model_get_output(0U, &out0, &best_len) == STAI_MODEL_OK) &&
+        (best_len > 0U) && (best_len <= APP_MAX_CLASSES))
+    {
+        for (uint32_t k = 0U; k < best_len; k++)
+        {
+            best[k] = (int8_t)out0[k];
+        }
+    }
+    else
+    {
+        best_len = 0U;   /* sortie inattendue : affichage brut ci-dessous */
+    }
+
+#if APP_TTA_REVERSE
+    /* 2b. Même tracé lu à rebours : un chiffre tracé dans le mauvais sens
+     *     redevient un tracé « à l'endroit ». On garde la passe la plus
+     *     confiante (la normale en cas d'égalité). */
+    if (best_len > 0U)
+    {
+        uint32_t pred_n = app_argmax_s8(best, best_len);
+        int8_t q_n = best[pred_n];
+
+        app_reverse_rows((int8_t *)s_model_input, PREPROC_SEQ_LEN, PREPROC_CHANNELS);
+        uint32_t t2_us = 0U;
+        if ((stai_model_run(&t2_us) == STAI_MODEL_OK) &&
+            (stai_model_get_output(0U, &out0, &best_len) == STAI_MODEL_OK))
+        {
+            inference_us += t2_us;
+            uint32_t pred_i = app_argmax_s8((const int8_t *)out0, best_len);
+            int8_t q_i = (int8_t)out0[pred_i];
+            uint8_t use_inv = (q_i > q_n) ? 1U : 0U;
+
+            printf("DIR: %s %lu %lu %lu %lu\r\n", use_inv ? "inverse" : "normal",
+                   (unsigned long)pred_n, (unsigned long)app_q_to_pct(q_n),
+                   (unsigned long)pred_i, (unsigned long)app_q_to_pct(q_i));
+            if (use_inv)
+            {
+                for (uint32_t k = 0U; k < best_len; k++)
+                {
+                    best[k] = (int8_t)out0[k];
+                }
+            }
+        }
+        else
+        {
+            printf("MODEL: 2e passe (inversee) en echec, passe normale gardee.\r\n");
+        }
+    }
+#endif
+
     /* 3. Stream the result + inference time over the console UART. */
     if (status == STAI_MODEL_OK)
     {
-        uint32_t nb_outputs = stai_model_get_number_of_outputs();
-
-        printf("RESULT: %lu\r\n", (unsigned long)nb_outputs);
-
-        for (uint32_t i = 0U; i < nb_outputs; i++)
+        if (best_len > 0U)
         {
-            const uint8_t *out;
-            uint32_t len;
-
-            if (stai_model_get_output(i, &out, &len) != STAI_MODEL_OK)
+            /* Chiffre retenu, ou « ? » sous le seuil de confiance. */
+            uint32_t pred = app_argmax_s8(best, best_len);
+            uint32_t pct = app_q_to_pct(best[pred]);
+            if (pct < APP_REJECT_PCT)
             {
-                printf("OUT%lu: <error>\r\n", (unsigned long)i);
-                continue;
+                printf("PRED: ? %lu\r\n", (unsigned long)pct);
+            }
+            else
+            {
+                printf("PRED: %lu %lu\r\n", (unsigned long)pred, (unsigned long)pct);
             }
 
-            printf("OUT%lu: %lu\r\n", (unsigned long)i, (unsigned long)len);
-            for (uint32_t k = 0U; k < len; k++)
+            printf("RESULT: 1\r\n");
+            printf("OUT0: %lu\r\n", (unsigned long)best_len);
+            for (uint32_t k = 0U; k < best_len; k++)
             {
-                printf("%d%s", (int)(int8_t)out[k], (k + 1U == len) ? "" : " ");
+                printf("%d%s", (int)best[k], (k + 1U == best_len) ? "" : " ");
             }
             printf("\r\n");
+        }
+        else
+        {
+            uint32_t nb_outputs = stai_model_get_number_of_outputs();
+
+            printf("RESULT: %lu\r\n", (unsigned long)nb_outputs);
+
+            for (uint32_t i = 0U; i < nb_outputs; i++)
+            {
+                const uint8_t *out;
+                uint32_t len;
+
+                if (stai_model_get_output(i, &out, &len) != STAI_MODEL_OK)
+                {
+                    printf("OUT%lu: <error>\r\n", (unsigned long)i);
+                    continue;
+                }
+
+                printf("OUT%lu: %lu\r\n", (unsigned long)i, (unsigned long)len);
+                for (uint32_t k = 0U; k < len; k++)
+                {
+                    printf("%d%s", (int)(int8_t)out[k], (k + 1U == len) ? "" : " ");
+                }
+                printf("\r\n");
+            }
         }
 
         printf("TIME_US: %lu\r\n", (unsigned long)inference_us);

@@ -60,6 +60,7 @@ APP_SOURCES += Core/Src/board.c
 APP_SOURCES += Core/Src/fxls8974.c
 APP_SOURCES += Core/Src/wiring_probe.c
 APP_SOURCES += Core/Src/sensor_app.c
+APP_SOURCES += Core/Src/preprocess.c
 APP_SOURCES += Core/Src/timer.c
 APP_SOURCES += Core/Src/retarget.c
 APP_SOURCES += Core/Src/stm32n6xx_it.c

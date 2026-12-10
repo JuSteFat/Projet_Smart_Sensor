@@ -4,3 +4,4 @@ tensorboard
 numpy
 scikit-learn
 pyserial
+matplotlib

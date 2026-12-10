@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Console série de la NUCLEO-N657X0-Q (USART6 -> ST-Link VCP, 460800 8N1).
+"""Console série de la NUCLEO-N657X0-Q (USART1 / PE5 -> ST-Link VCP, 460800 8N1).
 
 Affiche les messages du firmware en couleur et met en forme les résultats
 d'inférence (protocole RESULT / OUTi / TIME_US / End, cf. README firmware §9) :
@@ -18,6 +18,22 @@ tools/logs/console_AAAAMMJJ_HHMMSS.log, et copiée dans tools/logs/latest.log
     venv/bin/python tools/console.py --flash             # flashe build/nor_image.bin
     venv/bin/python tools/console.py --build --flash     # make, puis flash
     venv/bin/python tools/console.py --flash --weights   # + poids NPU (network_data.hex)
+    venv/bin/python tools/console.py --replug            # coupure d'alimentation guidée seule
+
+    # Reconstitution des tracés en direct (fenêtre matplotlib, cf. trace_view.py) :
+    venv/bin/python tools/console.py --plot              # une figure par inférence
+    venv/bin/python tools/console.py --save              # + touches 0-9 : enregistre le
+                                                         #   tracé dans user_dataset/<chiffre>/
+
+    # Session d'étiquetage guidée (chiffre demandé à l'écran, ordre aléatoire) :
+    venv/bin/python tools/console.py --label             # 5 essais par chiffre 0-9
+    venv/bin/python tools/console.py --label --repeat 10 --digits 069
+
+Après chaque flash, le script fait débrancher puis rebrancher l'USB : un
+simple RESET ne suffit pas, XSPI2 reste bloqué (NOR BUSY, « NOR tentative
+A/B/C failed ») tant que la carte n'a pas été mise hors tension
+(cf. memory/bringup_stm32n6_console_horloges.md §12). Le script détecte
+le débranchement et le rebranchement du ST-Link tout seul.
 
 Quitter : Ctrl+C.
 """
@@ -30,8 +46,10 @@ import re
 import shutil
 import subprocess
 import sys
+import select
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 try:
     import serial
@@ -42,9 +60,11 @@ except ImportError:
 BAUDRATE = 460800
 ST_VID = 0x0483
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stai_quant import read_quant  # noqa: E402
+
 # Quantification de la sortie du modèle (Softmax int8) : p = (q - zp) * scale
-OUT_SCALE = 0.00390625
-OUT_ZERO_POINT = -128
+OUT_SCALE, OUT_ZERO_POINT = read_quant("OUT_1", 0.00390625, -128)
 
 # Couleurs ANSI
 RESET = "\033[0m"
@@ -60,6 +80,8 @@ RE_RESULT = re.compile(r"^RESULT:\s*(\d+)")
 RE_OUT = re.compile(r"^OUT(\d+):\s*(\S+)")
 RE_TIME = re.compile(r"^TIME_US:\s*(\d+)")
 RE_SAMPLE = re.compile(r"^x:\s*(-?\d+)\s+y:\s*(-?\d+)")
+RE_DIR = re.compile(r"^DIR:\s*(normal|inverse)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)")
+RE_PRED = re.compile(r"^PRED:\s*(\?|\d+)\s+(\d+)")
 
 
 # ----------------------------------------------------------------------
@@ -69,6 +91,11 @@ REPO = Path(__file__).resolve().parent.parent
 FW_DIR = REPO / "nucleo_stm32n657_xspiboot"
 NOR_IMAGE = FW_DIR / "build" / "nor_image.bin"
 WEIGHTS_HEX = REPO / "deployment" / "network_data.hex"
+WEIGHTS_BIN = REPO / "deployment" / "network_data.xSPI2.bin"
+try:
+    WEIGHTS_SIGNATURE = " ".join(f"{b:02x}" for b in WEIGHTS_BIN.read_bytes()[:4])
+except OSError:
+    WEIGHTS_SIGNATURE = "?"
 LOG_DIR = Path(__file__).resolve().parent / "logs"
 APP_ADDR = "0x70000000"
 LOADER_NAME = "MX25UM51245G_STM32N6570-NUCLEO.stldr"
@@ -101,6 +128,50 @@ def ask(message):
     input(f"\n{BOLD}{YELLOW}➜ {message}{RESET}\n  {DIM}puis Entrée…{RESET} ")
 
 
+def st_link_ports():
+    """Ports série du ST-Link (VID ST) actuellement présents."""
+    return [p.device for p in list_ports.comports() if p.vid == ST_VID]
+
+
+def wait_until(condition, timeout):
+    """Attend que condition() soit vraie ; False si le délai est dépassé."""
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        if condition():
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def power_cycle():
+    """Coupure d'alimentation guidée (débrancher / rebrancher l'USB du ST-Link).
+
+    Nécessaire après un flash en mode dev ou un plantage : XSPI2 reste
+    bloqué (NOR BUSY) tant que la carte est alimentée, même après RESET.
+    Le débranchement et le rebranchement sont détectés via le port série
+    du ST-Link ; si la détection ne marche pas, on retombe sur Entrée.
+    """
+    print(f"\n{BOLD}{YELLOW}➜ Débranche le câble USB de la carte "
+          f"(coupure d'alimentation complète, pour débloquer la NOR){RESET}", flush=True)
+    if not st_link_ports():
+        # ST-Link non détecté (autre OS, pilote…) : guidage manuel.
+        ask("Débranche l'USB, attends 2 s, rebranche-le")
+        return
+    if wait_until(lambda: not st_link_ports(), 120):
+        print(f"  {GREEN}✔ Carte débranchée{RESET}", flush=True)
+        time.sleep(2)   # laisse les condensateurs se décharger
+    else:
+        ask("Carte toujours détectée : débranche bien l'USB, puis rebranche-le")
+        return
+
+    print(f"{BOLD}{YELLOW}➜ Rebranche le câble USB{RESET}", flush=True)
+    if wait_until(st_link_ports, 300):
+        print(f"  {GREEN}✔ Carte rebranchée ({', '.join(st_link_ports())}){RESET}", flush=True)
+        time.sleep(1)   # le port série met un peu de temps à être utilisable
+    else:
+        ask("Carte non détectée : rebranche l'USB")
+
+
 def run_make():
     make = find_tool("make", MAKE_CANDIDATES)
     if make is None:
@@ -130,7 +201,8 @@ def run_programmer(cli, loader, args, label):
             print(f"  {RED}{l}{RESET}")
         if any("erase" in l or "CONNECT" in l for l in errors):
             print(f"  {YELLOW}Vérifie que BOOT1 (JP2) est bien sur 2-3 (mode dev) "
-                  f"et que la carte est branchée.{RESET}")
+                  f"et que la carte est branchée. Si c'est le cas, débranche et "
+                  f"rebranche l'USB (cible bloquée).{RESET}")
     return ok
 
 
@@ -157,8 +229,10 @@ def flash(with_weights):
             break
         ask("Corrige le problème (jumpers, câble) pour réessayer, ou Ctrl+C pour abandonner")
 
-    ask("Remets BOOT1 (JP2) sur 1-2 (boot NOR), sans appuyer sur RESET")
-    print(f"{GREEN}Ouverture de la console : appuie sur RESET quand elle est connectée.{RESET}\n")
+    ask("Remets BOOT1 (JP2) sur 1-2 (boot NOR)")
+    power_cycle()
+    print(f"{GREEN}Ouverture de la console : appuie sur RESET quand elle est connectée "
+          f"(la carte démarre avant que l'USB soit prêt).{RESET}\n")
 
 
 def now():
@@ -198,15 +272,80 @@ class SessionLog:
             f.close()
 
 
+
+class TerminalKeys:
+    """Lit les touches tapées dans le terminal, sans attendre Entrée.
+
+    Les touches de la fenêtre matplotlib dépendent du focus clavier, qui ne
+    suit pas toujours (selon le gestionnaire de fenêtres) : le terminal de la
+    console, lui, reçoit toujours le clavier. Ctrl+C reste actif (mode cbreak).
+    """
+
+    KEYS = {"\x7f": "backspace", "\x08": "backspace", "u": "backspace",
+            "\x1b[D": "left", "\x1b[C": "right", "p": "left", "n": "right"}
+
+    def __init__(self):
+        self.old = None
+        if not sys.stdin.isatty():
+            return
+        try:
+            import termios
+            import tty
+            self.termios = termios
+            self.old = termios.tcgetattr(sys.stdin)
+            tty.setcbreak(sys.stdin.fileno())
+        except (ImportError, OSError):
+            self.old = None
+
+    def poll(self):
+        """Renvoie la liste des touches tapées depuis le dernier appel."""
+        if self.old is None:
+            return []
+        data = ""
+        while select.select([sys.stdin], [], [], 0)[0]:
+            chunk = os.read(sys.stdin.fileno(), 64).decode("utf-8", errors="ignore")
+            if not chunk:
+                break
+            data += chunk
+        keys = []
+        i = 0
+        while i < len(data):
+            if data.startswith("\x1b[", i) and i + 2 < len(data):
+                seq = data[i:i + 3]
+                i += 3
+            else:
+                seq = data[i]
+                i += 1
+            if seq in self.KEYS:
+                keys.append(self.KEYS[seq])
+            elif seq.isdigit():
+                keys.append(seq)
+        return keys
+
+    def restore(self):
+        if self.old is not None:
+            self.termios.tcsetattr(sys.stdin, self.termios.TCSADRAIN, self.old)
+            self.old = None
+
 class Console:
-    def __init__(self, raw, log_file):
+    def __init__(self, raw, log_file, viewer=None):
         self.raw = raw
         self.log_file = log_file
+        self.viewer = viewer      # TraceViewer (--plot) ou None
+        self.parser = None
+        if viewer is not None:
+            from trace_view import TraceParser
+            self.parser = TraceParser()
+        self.raw_left = 0         # lignes restantes du bloc RAW
+        self.label_done = False   # bilan d'étiquetage déjà affiché
         self.mode = None          # None, "infer" ou "send"
         self.outputs = {}         # index -> liste de valeurs int8
         self.pending_out = None   # index de la sortie dont on attend les valeurs
         self.time_us = None
+        self.direction = None     # ligne DIR: (normal / inverse + détails)
+        self.uncertain = False    # ligne PRED: ? (sous le seuil de confiance)
         self.samples = []
+        self.nor_hint = False     # conseil « débrancher l'USB » déjà affiché
 
     def emit(self, text, color=""):
         print(f"{DIM}{now()}{RESET} {color}{text}{RESET}", flush=True)
@@ -218,8 +357,39 @@ class Console:
     # ------------------------------------------------------------------
     def handle(self, line):
         self.log(line)
+        self._handle(line)
+        if self.parser is not None:
+            trace = self.parser.feed(line)
+            if trace is not None:
+                try:
+                    self.viewer.add(trace)
+                except Exception as exc:   # la console doit continuer quoi qu'il arrive
+                    self.emit(f"Affichage du tracé impossible : {exc}", RED)
+                lab = self.viewer.labeler
+                if lab is not None:
+                    if self.viewer.message:
+                        self.emit(self.viewer.message, BOLD + CYAN)
+                    if lab.current is None and not self.label_done:
+                        self.label_done = True
+                        print(f"\n{BOLD}{GREEN}{lab.summary()}{RESET}\n", flush=True)
+                    elif lab.current is not None:
+                        self.emit(f"➜ {lab.prompt()}", BOLD + YELLOW)
+
+    def _handle(self, line):
         if self.raw:
             print(line, flush=True)
+            return
+
+        # --- Bloc RAW (mesures brutes, APP_DUMP_RAW) : gardé dans le journal ---
+        if self.raw_left > 0:
+            self.raw_left -= 1
+            return
+        if line.startswith("RAW:"):
+            try:
+                self.raw_left = int(line.split()[1])
+            except (IndexError, ValueError):
+                self.raw_left = 0
+            self.emit(f"RAW: {self.raw_left} mesures brutes (détail dans le journal)", DIM)
             return
 
         # --- Bloc d'inférence ---------------------------------------
@@ -258,6 +428,16 @@ class Console:
                 self.mode = None
                 return
 
+        # --- Lignes de décision du firmware (avant RESULT) -------------
+        m = RE_DIR.match(line)
+        if m:
+            self.direction = m.groups()
+            return
+        m = RE_PRED.match(line)
+        if m:
+            self.uncertain = m.group(1) == "?"
+            return
+
         # --- Début de bloc ------------------------------------------
         m = RE_RESULT.match(line)
         if m:
@@ -271,11 +451,23 @@ class Console:
             return
 
         # --- Messages simples ---------------------------------------
-        if "ERROR" in line or "FAIL" in line or "failed" in line:
+        if line.startswith("IN:"):
+            # Entrée int8 envoyée au NPU (APP_DEBUG) : gardée entière dans le journal.
+            self.emit(f"IN: {len(line.split()) - 1} valeurs int8 (détail dans le journal)", DIM)
+        elif "ERROR" in line or "FAIL" in line or "failed" in line:
             self.emit(line, BOLD + RED)
+            if ("NOR tentative" in line or "NOR_Init failed" in line) and not self.nor_hint:
+                self.nor_hint = True
+                self.emit("→ NOR bloquée : un RESET ne suffit pas. Débranche puis rebranche "
+                          "l'USB (JP2 sur 1-2), puis appuie sur RESET. La console se "
+                          "reconnecte toute seule.", BOLD + YELLOW)
         elif line.startswith("NOR @"):
-            ok = line.rstrip().endswith("f1 36 0f f1")
-            self.emit(line + ("   ✔ poids OK" if ok else "   ✘ poids attendus : f1 36 0f f1"),
+            # Les 4 premiers octets des poids dépendent du modèle : on compare
+            # au fichier flashé (deployment/network_data.xSPI2.bin).
+            ok = line.rstrip().endswith(WEIGHTS_SIGNATURE)
+            self.emit(line + ("   ✔ poids OK" if ok else
+                              f"   ✘ poids attendus : {WEIGHTS_SIGNATURE} "
+                              f"(reflasher avec --flash --weights)"),
                       GREEN if ok else BOLD + RED)
         elif line.endswith("state"):
             color = {"Acquire": YELLOW, "Save": YELLOW, "Infer": CYAN}.get(line.split()[0], BLUE)
@@ -295,8 +487,20 @@ class Console:
         probs = [(v - OUT_ZERO_POINT) * OUT_SCALE for v in q]
         best = max(range(len(probs)), key=probs.__getitem__)
         t = f"{self.time_us} µs" if self.time_us is not None else "?"
-        print(f"  {BOLD}{GREEN}╔══ Chiffre prédit : {best}  ({probs[best] * 100:5.1f} %)   "
-              f"temps NPU : {t}{RESET}")
+        if self.uncertain:
+            print(f"  {BOLD}{YELLOW}╔══ Incertain : {best} ?  ({probs[best] * 100:5.1f} %) "
+                  f"→ retracez   temps NPU : {t}{RESET}")
+        else:
+            print(f"  {BOLD}{GREEN}╔══ Chiffre prédit : {best}  ({probs[best] * 100:5.1f} %)   "
+                  f"temps NPU : {t}{RESET}")
+        if self.direction is not None:
+            d, pn, qn, pi, qi = self.direction
+            if d == "inverse":
+                print(f"  {BOLD}{CYAN}║ tracé à l'envers reconnu : lu à rebours {pi} ({qi} %), "
+                      f"à l'endroit {pn} ({qn} %){RESET}")
+            else:
+                print(f"  {DIM}║ sens normal : {pn} ({qn} %) ; à rebours {pi} ({qi} %){RESET}")
+        self.direction, self.uncertain = None, False
         for i, p in enumerate(probs):
             bar = "█" * round(p * 40)
             color = BOLD + GREEN if i == best else DIM
@@ -326,6 +530,21 @@ def main():
                         help="flash guidé de build/nor_image.bin avant d'ouvrir la console")
     parser.add_argument("--weights", action="store_true",
                         help="avec --flash : flashe aussi deployment/network_data.hex")
+    parser.add_argument("--plot", action="store_true",
+                        help="reconstitue chaque tracé dans une fenêtre (matplotlib)")
+    parser.add_argument("--save", nargs="?", const="user_dataset", metavar="DOSSIER",
+                        help="avec la fenêtre : touches 0-9 = enregistre le tracé comme ce "
+                             "chiffre (défaut : user_dataset/) ; implique --plot")
+    parser.add_argument("--label", action="store_true",
+                        help="session d'étiquetage guidée : demande les chiffres à tracer et "
+                             "enregistre chaque tracé (user_dataset/) ; implique --plot")
+    parser.add_argument("--repeat", type=int, default=5,
+                        help="avec --label : essais par chiffre (défaut 5)")
+    parser.add_argument("--digits", default="0123456789",
+                        help="avec --label : chiffres demandés (défaut 0123456789)")
+    parser.add_argument("--replug", action="store_true",
+                        help="coupure d'alimentation guidée (débrancher/rebrancher l'USB) "
+                             "avant la console ; déjà incluse dans --flash")
     args = parser.parse_args()
 
     if os.name == "nt":
@@ -336,6 +555,8 @@ def main():
             run_make()
         if args.flash:
             flash(args.weights)
+        elif args.replug:
+            power_cycle()
     except KeyboardInterrupt:
         sys.exit(f"\n{DIM}Annulé.{RESET}")
 
@@ -347,8 +568,60 @@ def main():
                  f"{dt.datetime.fromtimestamp(NOR_IMAGE.stat().st_mtime):%Y-%m-%d %H:%M:%S}"
                  if NOR_IMAGE.exists() else "absente")
         log_file.write(f"=== Session console : build={args.build} flash={args.flash} "
-                       f"weights={args.weights} | nor_image.bin : {image} ===")
-    console = Console(args.raw, log_file)
+                       f"weights={args.weights} replug={args.replug or args.flash} "
+                       f"| nor_image.bin : {image} ===")
+    viewer = None
+    labeler = None
+    if args.label and not args.save:
+        args.save = "user_dataset"
+    if args.plot or args.save or args.label:
+        try:
+            from trace_view import LabelSession, TraceViewer
+            save_dir = (REPO / args.save) if args.save and not os.path.isabs(args.save) else args.save
+            if args.label:
+                labeler = LabelSession(save_dir, digits=args.digits, repeat=args.repeat)
+            viewer = TraceViewer(save_dir=save_dir, labeler=labeler)
+            viewer.on_message = lambda msg: print(f"{BOLD}{CYAN}{msg}{RESET}", flush=True)
+            viewer.show_waiting()
+            if labeler is not None:
+                print(f"{BOLD}{CYAN}Session d'étiquetage : {len(labeler.queue)} tracés "
+                      f"({args.repeat} par chiffre, ordre aléatoire){RESET}\n"
+                      f"{BOLD}Touches à taper ICI, dans ce terminal :{RESET} "
+                      f"Retour arrière (ou u) = annuler le dernier tracé, "
+                      f"0-9 = corriger l'étiquette du tracé affiché, "
+                      f"← / → (ou p / n) = historique, Ctrl+C = arrêter et voir le bilan.\n"
+                      f"{BOLD}{YELLOW}➜ {labeler.prompt()}{RESET}")
+            print(f"{CYAN}Fenêtre des tracés ouverte{RESET} {DIM}(← / → : historique, "
+                  f"0-9 : exemples du dataset"
+                  f"{', + enregistrement dans ' + str(save_dir) if save_dir else ''}){RESET}")
+        except ImportError as exc:
+            print(f"{YELLOW}Fenêtre des tracés indisponible ({exc}) : "
+                  f"venv/bin/python -m pip install matplotlib{RESET}")
+    console = Console(args.raw, log_file, viewer)
+
+    keys = TerminalKeys() if viewer is not None else None
+
+    def pump(interval):
+        """Fenêtre réactive + touches tapées dans le terminal."""
+        viewer.pump(interval)
+        for key in keys.poll():
+            try:
+                viewer._on_key(SimpleNamespace(key=key))
+            except Exception as exc:   # une touche ne doit jamais arrêter la console
+                print(f"{RED}Touche « {key} » : {exc}{RESET}", flush=True)
+                continue
+            lab = viewer.labeler
+            if key == "backspace" and lab is not None and lab.current is not None:
+                print(f"{BOLD}{YELLOW}➜ {lab.prompt()}{RESET}", flush=True)
+
+    def idle(seconds):
+        """Attend en laissant la fenêtre des tracés réactive."""
+        if viewer is None:
+            time.sleep(seconds)
+            return
+        t_end = time.monotonic() + seconds
+        while time.monotonic() < t_end:
+            pump(0.05)
 
     print(f"{BOLD}Console NUCLEO-N657{RESET} — {args.baud} 8N1 — Ctrl+C pour quitter")
     print(f"{DIM}Appuie sur RESET pour voir le démarrage ; maintiens le bouton bleu "
@@ -362,10 +635,12 @@ def main():
                 if not waiting_msg:
                     print(f"{YELLOW}Aucune carte détectée, en attente…{RESET}", flush=True)
                     waiting_msg = True
-                time.sleep(1)
+                idle(1)
                 continue
             try:
-                with serial.Serial(port, args.baud, timeout=0.2) as ser:
+                # Délai court avec la fenêtre : elle est rafraîchie entre deux lectures.
+                timeout = 0.02 if viewer else 0.2
+                with serial.Serial(port, args.baud, timeout=timeout) as ser:
                     print(f"{GREEN}Connecté à {port}{RESET}\n", flush=True)
                     if log_file:
                         log_file.write(f"=== Connecté à {port} ===")
@@ -380,14 +655,23 @@ def main():
                             line = raw.decode("utf-8", errors="replace").strip("\r\x00 ")
                             if line:
                                 console.handle(line)
-            except serial.SerialException as exc:
+                        if viewer is not None:
+                            pump(0.01)
+            except (serial.SerialException, OSError) as exc:
+                # OSError (EIO) : la carte a disparu pendant ioctl() (in_waiting),
+                # pyserial ne la convertit pas en SerialException.
+                # Même traitement : on attend que le port revienne.
                 print(f"{YELLOW}Port perdu ({exc}), reconnexion…{RESET}", flush=True)
                 if log_file:
                     log_file.write(f"=== Port perdu ({exc}) ===")
-                time.sleep(1)
+                idle(1)
     except KeyboardInterrupt:
         print(f"\n{DIM}Fin de la console.{RESET}")
+        if labeler is not None and not console.label_done:
+            print(f"\n{BOLD}{GREEN}{labeler.summary()}{RESET}")
     finally:
+        if keys is not None:
+            keys.restore()
         if log_file:
             log_file.close()
 

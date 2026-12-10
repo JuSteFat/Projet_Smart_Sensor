@@ -315,6 +315,40 @@ stai_model_status_t stai_model_get_output(uint32_t idx, const uint8_t **data,
     return STAI_MODEL_OK;
 }
 
+stai_model_status_t stai_model_get_output_quant(float *scale, int32_t *zero_point)
+{
+    /* Paramètres de la sortie 0 générés par STEdgeAI (stai_network.h). */
+    static const float k_scales[] = STAI_NETWORK_OUT_1_SCALES;
+    static const int32_t k_offsets[] = STAI_NETWORK_OUT_1_OFFSETS;
+
+    if ((scale == NULL) || (zero_point == NULL))
+    {
+        return STAI_MODEL_ERROR;
+    }
+
+    *scale = k_scales[0];
+    *zero_point = k_offsets[0];
+    return STAI_MODEL_OK;
+}
+
+stai_model_status_t stai_model_get_input_quant(float *scale, int32_t *zero_point,
+                                               uint8_t *is_signed)
+{
+    /* Paramètres du tenseur d'entrée générés par STEdgeAI (stai_network.h). */
+    static const float k_scales[] = STAI_NETWORK_IN_1_SCALES;
+    static const int32_t k_offsets[] = STAI_NETWORK_IN_1_OFFSETS;
+
+    if ((scale == NULL) || (zero_point == NULL) || (is_signed == NULL))
+    {
+        return STAI_MODEL_ERROR;
+    }
+
+    *scale = k_scales[0];
+    *zero_point = k_offsets[0];
+    *is_signed = (STAI_NETWORK_IN_1_FORMAT == STAI_FORMAT_S8) ? 1U : 0U;
+    return STAI_MODEL_OK;
+}
+
 #else /* !APP_INFERENCE_MODE : acquisition-only build (no STAI files) */
 
 /*! Flag so that the mode message is printed only once. */
@@ -357,6 +391,24 @@ stai_model_status_t stai_model_get_output(uint32_t idx, const uint8_t **data,
     (void)idx;
     (void)data;
     (void)size_bytes;
+
+    return STAI_MODEL_ERROR_NOT_INITED;
+}
+
+stai_model_status_t stai_model_get_output_quant(float *scale, int32_t *zero_point)
+{
+    (void)scale;
+    (void)zero_point;
+
+    return STAI_MODEL_ERROR_NOT_INITED;
+}
+
+stai_model_status_t stai_model_get_input_quant(float *scale, int32_t *zero_point,
+                                               uint8_t *is_signed)
+{
+    (void)scale;
+    (void)zero_point;
+    (void)is_signed;
 
     return STAI_MODEL_ERROR_NOT_INITED;
 }

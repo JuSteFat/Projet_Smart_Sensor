@@ -219,7 +219,8 @@ int main(void)
 #if APP_DEBUG
     if (nor_ok)
     {
-        /* Contrôle : début des poids, doit valoir f1 36 0f f1 */
+        /* Contrôle : début des poids, comparé par tools/console.py aux 4 premiers
+         * octets de deployment/network_data.xSPI2.bin (dépend du modèle). */
         const volatile uint8_t *w = (const volatile uint8_t *)0x70380000U;
         printf("NOR @0x70380000: %02x %02x %02x %02x\r\n", w[0], w[1], w[2], w[3]);
     }
